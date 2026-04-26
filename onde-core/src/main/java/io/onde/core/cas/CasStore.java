@@ -1,0 +1,297 @@
+/*
+ * Copyright (c) 2026 The Onde Authors.
+ * Licensed under the Business Source License 1.1.
+ */
+package io.onde.core.cas;
+
+import io.onde.core.event.EventHash;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.rocksdb.ColumnFamilyDescriptor;
+import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.ColumnFamilyOptions;
+import org.rocksdb.DBOptions;
+import org.rocksdb.FlushOptions;
+import org.rocksdb.OptimisticTransactionDB;
+import org.rocksdb.ReadOptions;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.Status;
+import org.rocksdb.Transaction;
+import org.rocksdb.WriteOptions;
+
+/**
+ * RocksDB-backed compare-and-swap state store. Holds three column families:
+ *
+ * <ul>
+ *   <li>{@code cf_heads} — current head {@link EventHash} per {@code "producerId/shardId"} key.
+ *       Updated only via {@link #compareAndSwap(String, EventHash, EventHash)}, the mechanism
+ *       behind invariant I2 (no chain break after ack) and I4 (no double primary per shard).
+ *   <li>{@code cf_dedup} — idempotency-token → resulting event hash, the index behind invariant I3
+ *       (no duplicate ack per idempotency token). Mutated only via {@link #putDedupEntry(byte[],
+ *       EventHash)}, an atomic put-if-absent.
+ *   <li>{@code cf_segments} — segment metadata Protobuf records (see {@link
+ *       io.onde.core.cas.proto.SegmentMetadata}). No public methods in this prompt; will be wired
+ *       up when segment rollover lands.
+ * </ul>
+ *
+ * <p>Concurrency is handled by RocksDB itself via {@link OptimisticTransactionDB} — no external
+ * locking required. Multiple threads may call any of the public methods concurrently.
+ *
+ * <p>Durability defaults follow RocksDB defaults: writes go to the WAL but are not fsync'd
+ * per-write. Call {@link #flush()} to establish a durability barrier (fsyncs the WAL and flushes
+ * memtables).
+ */
+public final class CasStore implements AutoCloseable {
+
+    static {
+        // Loads the bundled native shared library once per JVM. Idempotent.
+        RocksDB.loadLibrary();
+    }
+
+    private static final String CF_HEADS = "cf_heads";
+    private static final String CF_DEDUP = "cf_dedup";
+    private static final String CF_SEGMENTS = "cf_segments";
+
+    private final OptimisticTransactionDB db;
+    private final ColumnFamilyHandle defaultCf;
+    private final ColumnFamilyHandle headsCf;
+    private final ColumnFamilyHandle dedupCf;
+    private final ColumnFamilyHandle segmentsCf;
+    private final DBOptions dbOptions;
+    private final ColumnFamilyOptions cfOptions;
+    private final WriteOptions writeOptions;
+    private final ReadOptions readOptions;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    public CasStore(Path dbPath) {
+        Objects.requireNonNull(dbPath, "dbPath");
+        try {
+            Files.createDirectories(dbPath);
+        } catch (java.io.IOException e) {
+            throw new CasStoreException("Cannot create db directory " + dbPath, e);
+        }
+
+        this.dbOptions =
+                new DBOptions().setCreateIfMissing(true).setCreateMissingColumnFamilies(true);
+        this.cfOptions = new ColumnFamilyOptions();
+
+        // RocksDB requires the default CF to be listed at open time, even
+        // though we never read or write it ourselves.
+        List<ColumnFamilyDescriptor> descriptors =
+                List.of(
+                        new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_HEADS.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_DEDUP.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_SEGMENTS.getBytes(StandardCharsets.UTF_8), cfOptions));
+        List<ColumnFamilyHandle> handles = new ArrayList<>(descriptors.size());
+
+        OptimisticTransactionDB opened;
+        try {
+            opened =
+                    OptimisticTransactionDB.open(
+                            dbOptions, dbPath.toString(), descriptors, handles);
+        } catch (RocksDBException e) {
+            this.dbOptions.close();
+            this.cfOptions.close();
+            throw new CasStoreException("Cannot open RocksDB at " + dbPath, e);
+        }
+
+        this.db = opened;
+        this.defaultCf = handles.get(0);
+        this.headsCf = handles.get(1);
+        this.dedupCf = handles.get(2);
+        this.segmentsCf = handles.get(3);
+        this.writeOptions = new WriteOptions();
+        this.readOptions = new ReadOptions();
+    }
+
+    /**
+     * Format the {@code cf_heads} key for a given producer / shard pair. Exposed so callers of
+     * {@link #compareAndSwap} produce identical keys to those read by {@link #getHead(String,
+     * int)}.
+     */
+    public static String headKey(String producerId, int shardId) {
+        Objects.requireNonNull(producerId, "producerId");
+        if (shardId < 0) {
+            throw new IllegalArgumentException("shardId must be non-negative, got " + shardId);
+        }
+        return producerId + "/" + shardId;
+    }
+
+    /**
+     * Atomically replace the head at {@code key} with {@code newHash}, but only if the current head
+     * equals {@code expectedHash}. A missing entry is treated as {@link EventHash#GENESIS} for the
+     * comparison.
+     *
+     * @return {@code true} on success, {@code false} if either the stored hash did not match {@code
+     *     expectedHash} or another transaction committed a conflicting write before this one's
+     *     commit
+     */
+    public boolean compareAndSwap(String key, EventHash expectedHash, EventHash newHash) {
+        ensureOpen();
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(expectedHash, "expectedHash");
+        Objects.requireNonNull(newHash, "newHash");
+        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
+        try (Transaction tx = db.beginTransaction(writeOptions)) {
+            byte[] current = tx.getForUpdate(readOptions, headsCf, keyBytes, /* exclusive */ true);
+            EventHash currentHash = current == null ? EventHash.GENESIS : new EventHash(current);
+            if (!currentHash.equals(expectedHash)) {
+                tx.rollback();
+                return false;
+            }
+            tx.put(headsCf, keyBytes, newHash.toByteArray());
+            try {
+                tx.commit();
+                return true;
+            } catch (RocksDBException e) {
+                if (isConflict(e)) {
+                    return false;
+                }
+                throw e;
+            }
+        } catch (RocksDBException e) {
+            throw new CasStoreException("compareAndSwap failed for key " + key, e);
+        }
+    }
+
+    /**
+     * Read the current head at the given producer / shard. Returns {@link EventHash#GENESIS} when
+     * no head has ever been written.
+     */
+    public EventHash getHead(String producerId, int shardId) {
+        ensureOpen();
+        try {
+            byte[] value =
+                    db.get(headsCf, headKey(producerId, shardId).getBytes(StandardCharsets.UTF_8));
+            return value == null ? EventHash.GENESIS : new EventHash(value);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getHead failed", e);
+        }
+    }
+
+    /**
+     * Atomic put-if-absent for the dedup index.
+     *
+     * @return {@code true} if the token was inserted (not previously seen); {@code false} if the
+     *     token already mapped to some event hash
+     */
+    public boolean putDedupEntry(byte[] idempotencyToken, EventHash eventHash) {
+        ensureOpen();
+        Objects.requireNonNull(idempotencyToken, "idempotencyToken");
+        Objects.requireNonNull(eventHash, "eventHash");
+        if (idempotencyToken.length == 0) {
+            throw new IllegalArgumentException("idempotencyToken must not be empty");
+        }
+        byte[] tokenCopy = idempotencyToken.clone();
+        try (Transaction tx = db.beginTransaction(writeOptions)) {
+            byte[] existing = tx.getForUpdate(readOptions, dedupCf, tokenCopy, true);
+            if (existing != null) {
+                tx.rollback();
+                return false;
+            }
+            tx.put(dedupCf, tokenCopy, eventHash.toByteArray());
+            try {
+                tx.commit();
+                return true;
+            } catch (RocksDBException e) {
+                if (isConflict(e)) {
+                    return false;
+                }
+                throw e;
+            }
+        } catch (RocksDBException e) {
+            throw new CasStoreException("putDedupEntry failed", e);
+        }
+    }
+
+    /** Look up the event hash a token previously resolved to. */
+    public Optional<EventHash> getDedupEntry(byte[] idempotencyToken) {
+        ensureOpen();
+        Objects.requireNonNull(idempotencyToken, "idempotencyToken");
+        try {
+            byte[] value = db.get(dedupCf, idempotencyToken);
+            return value == null ? Optional.empty() : Optional.of(new EventHash(value));
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getDedupEntry failed", e);
+        }
+    }
+
+    /**
+     * Force the WAL to disk. Establishes a durability barrier — every successful write that
+     * completed before this call survives JVM crash (and OS crash, modulo the disk's own write
+     * barrier).
+     */
+    public void flush() {
+        ensureOpen();
+        try (FlushOptions flushOptions = new FlushOptions().setWaitForFlush(true)) {
+            db.flush(flushOptions);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("flush failed", e);
+        }
+        try {
+            db.flushWal(/* sync */ true);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("flushWal failed", e);
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        // Close in reverse construction order so handles are released
+        // before the database backing them.
+        closeQuietly(segmentsCf);
+        closeQuietly(dedupCf);
+        closeQuietly(headsCf);
+        closeQuietly(defaultCf);
+        closeQuietly(db);
+        closeQuietly(readOptions);
+        closeQuietly(writeOptions);
+        closeQuietly(cfOptions);
+        closeQuietly(dbOptions);
+    }
+
+    /** Internal accessor for the segments CF — used by future prompts. */
+    ColumnFamilyHandle segmentsColumnFamily() {
+        return segmentsCf;
+    }
+
+    private void ensureOpen() {
+        if (closed.get()) {
+            throw new IllegalStateException("CasStore is closed");
+        }
+    }
+
+    private static boolean isConflict(RocksDBException e) {
+        Status status = e.getStatus();
+        if (status == null) {
+            return false;
+        }
+        Status.Code code = status.getCode();
+        return code == Status.Code.Busy || code == Status.Code.TryAgain;
+    }
+
+    private static void closeQuietly(AutoCloseable c) {
+        if (c == null) {
+            return;
+        }
+        try {
+            c.close();
+        } catch (Exception ignored) {
+            // best-effort during shutdown
+        }
+    }
+}
