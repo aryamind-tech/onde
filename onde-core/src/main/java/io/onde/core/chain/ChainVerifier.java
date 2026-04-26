@@ -57,6 +57,7 @@ public final class ChainVerifier {
                             event.parentHash(),
                             event.hlc(),
                             event.schemaHash(),
+                            event.producerKeyFingerprint(),
                             event.payload(),
                             event.intendedAfter());
             if (!recomputed.equals(event.hash())) {

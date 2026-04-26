@@ -5,6 +5,7 @@
 package io.onde.core.segment;
 
 import java.io.IOException;
+import java.lang.invoke.VarHandle;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileChannel.MapMode;
@@ -165,14 +166,25 @@ public final class OndeSegment implements AutoCloseable {
         buffer.putInt(intOffset, eventBytes.length);
         buffer.put(intOffset + LENGTH_FIELD_SIZE, eventBytes, 0, eventBytes.length);
         buffer.putInt(intOffset + LENGTH_FIELD_SIZE + eventBytes.length, crc);
+        // Off-heap MappedByteBuffer writes are not ordered with respect to the volatile store
+        // below on weakly-ordered hardware (ARM). Insert an explicit release fence so a reader
+        // that observes the new writePosition is guaranteed to see the bytes we just wrote.
+        // On x86 (TSO) this is a no-op at the hardware level but the JIT still respects it.
+        VarHandle.releaseFence();
         // Volatile write — establishes happens-before with reader's get().
         writePosition.set(recordEnd);
         return offset;
     }
 
     /**
-     * Read the record stored at {@code offset}. Verifies CRC32 before returning. Throws {@link
-     * CorruptedSegmentException} if the record is malformed or its CRC does not match.
+     * Read the record stored at {@code offset}. Verifies CRC32 before returning.
+     *
+     * @throws IllegalStateException if this segment has been closed
+     * @throws IllegalArgumentException if {@code offset} is inside the header or at/past the
+     *     current write position (i.e. the caller is asking for a record that has not been
+     *     published yet)
+     * @throws CorruptedSegmentException if the record's length field is malformed or its CRC32 does
+     *     not match the stored payload
      */
     public byte[] read(long offset) throws IOException {
         if (closed) {
@@ -319,9 +331,13 @@ public final class OndeSegment implements AutoCloseable {
      */
     private static long recoverTail(MappedByteBuffer buffer, int maxSize) {
         long pos = SegmentHeader.SIZE;
+        int maxRecordPayload = maxSize - SegmentHeader.SIZE - RECORD_OVERHEAD;
         while (pos + RECORD_OVERHEAD <= maxSize) {
             int length = buffer.getInt((int) pos);
-            if (length <= 0) {
+            // Defence against torn writes whose length field happens to look
+            // like a huge integer: refuse to allocate anything that could not
+            // legitimately fit in this segment.
+            if (length <= 0 || length > maxRecordPayload) {
                 break;
             }
             long end = pos + LENGTH_FIELD_SIZE + length + CRC_FIELD_SIZE;

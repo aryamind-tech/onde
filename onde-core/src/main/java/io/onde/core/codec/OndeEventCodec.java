@@ -8,6 +8,7 @@ import io.onde.core.chain.HashComputer;
 import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
 import io.onde.core.segment.OndeSegment;
+import io.onde.core.segment.SegmentManager;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -27,8 +28,10 @@ import java.util.Objects;
  *   event_hash            (32 bytes — SHA-256 of the preimage above)
  * </pre>
  *
- * <p>Storing the hash explicitly lets readers verify integrity in one recompute-and-compare step
- * without having to remember a separate index.
+ * <p>Storing the hash explicitly lets a downstream verifier (see {@code ChainVerifier}) check each
+ * event's identity in one recompute-and-compare step without having to keep a separate index.
+ * {@link #decode(byte[])} itself does <strong>not</strong> recompute or verify the hash — that is
+ * the verifier's job; the codec only round-trips bytes.
  *
  * <p>Big-endian throughout, matching {@link HashComputer}. Pure stdlib.
  */
@@ -46,6 +49,7 @@ public final class OndeEventCodec {
                         event.parentHash(),
                         event.hlc(),
                         event.schemaHash(),
+                        event.producerKeyFingerprint(),
                         event.payload(),
                         event.intendedAfter());
         byte[] signature = event.producerSignature();
@@ -70,6 +74,8 @@ public final class OndeEventCodec {
         byte[] parent = readBytes(buf, EventHash.LENGTH);
         long hlc = buf.getLong();
         byte[] schema = readBytes(buf, EventHash.LENGTH);
+        byte[] producerKeyFingerprint =
+                readBytes(buf, HashComputer.PRODUCER_KEY_FINGERPRINT_LENGTH);
         int intendedBytes = buf.getInt();
         if (intendedBytes < 0 || intendedBytes % EventHash.LENGTH != 0) {
             throw new IllegalArgumentException("Invalid intended_after_byte_len " + intendedBytes);
@@ -96,6 +102,7 @@ public final class OndeEventCodec {
                 new EventHash(parent),
                 hlc,
                 schema,
+                producerKeyFingerprint,
                 payload,
                 signature,
                 intendedAfter);
@@ -107,7 +114,20 @@ public final class OndeEventCodec {
      */
     public static Iterator<OndeEvent> events(OndeSegment segment) {
         Objects.requireNonNull(segment, "segment");
-        Iterator<byte[]> raw = segment.records();
+        return decoded(segment.records());
+    }
+
+    /**
+     * Decode every record across every segment owned by {@code manager}, in chain order. Used by
+     * the producer to walk the entire chain (closed segments + active) for verification or
+     * recovery.
+     */
+    public static Iterator<OndeEvent> events(SegmentManager manager) {
+        Objects.requireNonNull(manager, "manager");
+        return decoded(manager.records());
+    }
+
+    private static Iterator<OndeEvent> decoded(Iterator<byte[]> raw) {
         return new Iterator<OndeEvent>() {
             @Override
             public boolean hasNext() {

@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test;
 class ChainVerifierTest {
 
     private static final byte[] EMPTY_SCHEMA = new byte[EventHash.LENGTH];
+    private static final byte[] PRODUCER_KEY_FP =
+            new byte[HashComputer.PRODUCER_KEY_FINGERPRINT_LENGTH];
     private static final byte[] EMPTY_SIG = new byte[0];
 
     /**
@@ -29,8 +31,19 @@ class ChainVerifierTest {
         EventHash parent = EventHash.GENESIS;
         for (int i = 0; i < n; i++) {
             byte[] payload = ("event-" + i).getBytes();
-            EventHash hash = HashComputer.computeHash(parent, i, EMPTY_SCHEMA, payload, List.of());
-            chain.add(new OndeEvent(hash, parent, i, EMPTY_SCHEMA, payload, EMPTY_SIG, List.of()));
+            EventHash hash =
+                    HashComputer.computeHash(
+                            parent, i, EMPTY_SCHEMA, PRODUCER_KEY_FP, payload, List.of());
+            chain.add(
+                    new OndeEvent(
+                            hash,
+                            parent,
+                            i,
+                            EMPTY_SCHEMA,
+                            PRODUCER_KEY_FP,
+                            payload,
+                            EMPTY_SIG,
+                            List.of()));
             parent = hash;
         }
         return chain;
@@ -65,6 +78,7 @@ class ChainVerifierTest {
                             victim.parentHash(),
                             victim.hlc(),
                             victim.schemaHash(),
+                            victim.producerKeyFingerprint(),
                             mutated,
                             victim.producerSignature(),
                             victim.intendedAfter()));
@@ -102,6 +116,7 @@ class ChainVerifierTest {
                         forgedParent,
                         victim.hlc(),
                         victim.schemaHash(),
+                        victim.producerKeyFingerprint(),
                         victim.payload(),
                         victim.intendedAfter());
         chain.set(
@@ -111,6 +126,7 @@ class ChainVerifierTest {
                         forgedParent,
                         victim.hlc(),
                         victim.schemaHash(),
+                        victim.producerKeyFingerprint(),
                         victim.payload(),
                         victim.producerSignature(),
                         victim.intendedAfter()));

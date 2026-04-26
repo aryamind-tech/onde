@@ -19,6 +19,7 @@ import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
 import io.onde.core.producer.FsyncMode;
 import io.onde.core.producer.ProducerContext;
+import io.onde.core.producer.WriteResult;
 import io.onde.core.segment.OndeSegment;
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -60,8 +61,7 @@ class SingleNodeProducerIntegrationTest {
 
         // 1. Write 10 000 events.
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             for (int i = 0; i < eventCount; i++) {
                 OndeEvent e = ctx.writeEvent(payload(i));
                 assertThat(e.hash()).isNotEqualTo(EventHash.GENESIS);
@@ -72,8 +72,7 @@ class SingleNodeProducerIntegrationTest {
 
         // 2. Reopen and verify the chain end-to-end via ChainVerifier.
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             assertThat(ctx.currentHead())
                     .as("CAS head must persist across restart")
                     .isEqualTo(finalHead);
@@ -98,6 +97,7 @@ class SingleNodeProducerIntegrationTest {
                                 e.parentHash(),
                                 e.hlc(),
                                 e.schemaHash(),
+                                e.producerKeyFingerprint(),
                                 e.payload(),
                                 e.intendedAfter());
                 assertThat(verifier.verify(preimage, e.producerSignature()))
@@ -131,8 +131,7 @@ class SingleNodeProducerIntegrationTest {
         // 1. Build the chain and locate the byte offset of the target event.
         long victimOffset = -1L;
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             for (int i = 0; i < eventCount; i++) {
                 ctx.writeEvent(payload(i));
             }
@@ -159,13 +158,20 @@ class SingleNodeProducerIntegrationTest {
         //    the CRC keeps the segment happy; the chain verifier still detects the
         //    tamper because the stored event hash no longer matches its (mutated)
         //    preimage.
-        tamperPayloadAndRepairCrc(
-                dataDir.resolve(PRODUCER_ID + "-" + SHARD_ID + ".ondelog"), victimOffset);
+        Path segmentFile =
+                dataDir.resolve("segments")
+                        .resolve(
+                                PRODUCER_ID
+                                        + "-"
+                                        + SHARD_ID
+                                        + "-"
+                                        + String.format("%016d", 0L)
+                                        + ".ondelog");
+        tamperPayloadAndRepairCrc(segmentFile, victimOffset);
 
         // 3. Reopen and verify — the failure must surface at exactly targetIndex.
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             ChainVerificationResult result = ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
             assertThat(result).isInstanceOf(ChainVerificationResult.Failed.class);
             ChainVerificationResult.Failed failed = (ChainVerificationResult.Failed) result;
@@ -194,7 +200,9 @@ class SingleNodeProducerIntegrationTest {
                         "warmup",
                         SHARD_ID,
                         SEGMENT_SIZE,
-                        keyPair.getPrivate())) {
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
             for (int i = 0; i < 1_000; i++) {
                 warmup.writeEvent(payload);
             }
@@ -207,7 +215,9 @@ class SingleNodeProducerIntegrationTest {
                         "perf",
                         SHARD_ID,
                         SEGMENT_SIZE,
-                        keyPair.getPrivate())) {
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
             for (int i = 0; i < eventCount; i++) {
                 ctx.writeEvent(payload);
             }
@@ -226,6 +236,233 @@ class SingleNodeProducerIntegrationTest {
     }
 
     @Test
+    @DisplayName("producer rotates segments end-to-end without breaking the chain")
+    void producerRotatesSegmentsEndToEnd(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("rotate");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        // Tiny segment forces rotation after a handful of events.
+        long tinySegment = io.onde.core.segment.SegmentHeader.SIZE + 4096L;
+
+        int n = 200;
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            for (int i = 0; i < n; i++) {
+                ctx.writeEvent(payload(i));
+            }
+            assertThat(ctx.segments().closedSegmentCount())
+                    .as("must have rotated at least once with 200 events at 4 KiB segments")
+                    .isGreaterThanOrEqualTo(1);
+        }
+
+        // Reopen and verify the chain spans every segment.
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        tinySegment,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            ChainVerificationResult result = ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
+            assertThat(result).isInstanceOf(ChainVerificationResult.Verified.class);
+            assertThat(((ChainVerificationResult.Verified) result).eventCount()).isEqualTo(n);
+
+            // And we can still write more after restart on the rotated chain.
+            OndeEvent extra = ctx.writeEvent(payload(n));
+            assertThat(extra).isNotNull();
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "documented contract: concurrent writers corrupt state — proves single-writer requirement")
+    void concurrentWritersBreakTheContract(@TempDir Path tmp) throws Exception {
+        // ProducerContext.writeEvent is single-writer only. This test exists to prove that
+        // violating the contract DOES corrupt the chain — so the documentation is not idle
+        // advice and any future caller who tries multi-thread writes finds a hard failure.
+        Path dataDir = tmp.resolve("contract");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        int writerThreads = 4;
+        int writesPerThread = 250;
+
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newFixedThreadPool(writerThreads);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger successes =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger failures =
+                new java.util.concurrent.atomic.AtomicInteger();
+
+        try (ProducerContext ctx =
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
+            for (int t = 0; t < writerThreads; t++) {
+                final int tid = t;
+                pool.submit(
+                        () -> {
+                            try {
+                                start.await();
+                                for (int i = 0; i < writesPerThread; i++) {
+                                    try {
+                                        ctx.writeEvent(payload(tid * writesPerThread + i));
+                                        successes.incrementAndGet();
+                                    } catch (Throwable th) {
+                                        failures.incrementAndGet();
+                                    }
+                                }
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        });
+            }
+            start.countDown();
+            pool.shutdown();
+            assertThat(pool.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            ctx.flush();
+        }
+
+        // The contract violation must surface as one of:
+        //   (a) chain verification fails — the canonical broken-chain symptom; OR
+        //   (b) the segment file is corrupted enough that decode/iteration throws; OR
+        //   (c) significantly fewer events than total are visible (orphans + lost CAS races).
+        //
+        // We don't care which symptom appears (it's racy by definition) — only that AT LEAST
+        // ONE manifests, proving multi-writer is unsafe.
+        boolean violationObserved = false;
+        try (ProducerContext ctx =
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
+            ChainVerificationResult result;
+            try {
+                result = ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
+            } catch (RuntimeException corrupted) {
+                violationObserved = true;
+                System.out.printf(
+                        "[contract] concurrent writers => decode/verify threw: %s%n",
+                        corrupted.getClass().getSimpleName());
+                return;
+            }
+            int total = writerThreads * writesPerThread;
+            if (!result.isVerified()) {
+                violationObserved = true;
+                System.out.printf(
+                        "[contract] concurrent writers => chain verify FAILED: %s%n", result);
+            } else {
+                long verifiedCount = ((ChainVerificationResult.Verified) result).eventCount();
+                System.out.printf(
+                        "[contract] concurrent writers (%d threads x %d): verified=%d successes=%d failures=%d%n",
+                        writerThreads,
+                        writesPerThread,
+                        verifiedCount,
+                        successes.get(),
+                        failures.get());
+                if (verifiedCount < total) {
+                    violationObserved = true;
+                }
+            }
+        }
+        assertThat(violationObserved)
+                .as(
+                        "concurrent writers must produce a visible failure (chain break, decode"
+                                + " error, or missing events). If this assertion ever fails, the"
+                                + " single-writer contract may have been quietly fixed —"
+                                + " update the doc and replace this test with a positive one.")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("idempotency token: second write with same token returns Deduplicated")
+    void idempotencyTokenDeduplicatesSecondWrite(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("dedup");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir,
+                        PRODUCER_ID,
+                        SHARD_ID,
+                        SEGMENT_SIZE,
+                        keyPair,
+                        FsyncMode.OS,
+                        ProducerContext.DEFAULT_BATCH_SIZE)) {
+            byte[] token = "txn-2026-001".getBytes();
+
+            // First write — appends, returns Written.
+            WriteResult first = ctx.writeEvent("payload-1".getBytes(), token);
+            assertThat(first).isInstanceOf(WriteResult.Written.class);
+            assertThat(first.wasWritten()).isTrue();
+            EventHash firstHash = first.eventHash();
+            assertThat(ctx.currentHead()).isEqualTo(firstHash);
+
+            // Second write with the SAME token but different payload — must NOT append.
+            WriteResult second = ctx.writeEvent("payload-2-different".getBytes(), token);
+            assertThat(second).isInstanceOf(WriteResult.Deduplicated.class);
+            assertThat(second.wasWritten()).isFalse();
+            assertThat(second.eventHash()).isEqualTo(firstHash);
+            assertThat(ctx.currentHead())
+                    .as("head must NOT advance on a deduplicated write")
+                    .isEqualTo(firstHash);
+
+            // Third write with a DIFFERENT token — appends as expected.
+            WriteResult third = ctx.writeEvent("payload-3".getBytes(), "txn-2026-002".getBytes());
+            assertThat(third).isInstanceOf(WriteResult.Written.class);
+            assertThat(ctx.currentHead()).isEqualTo(third.eventHash());
+
+            // No-token overload still works (always appends).
+            OndeEvent untokened = ctx.writeEvent("payload-4".getBytes());
+            assertThat(untokened.parentHash()).isEqualTo(third.eventHash());
+
+            // Chain integrity: only 3 events on disk (the dedup did not append).
+            int count = 0;
+            Iterator<OndeEvent> it = ctx.events();
+            while (it.hasNext()) {
+                it.next();
+                count++;
+            }
+            assertThat(count).isEqualTo(3);
+        }
+    }
+
+    @Test
+    @DisplayName("idempotency token survives restart — dedup index persists")
+    void idempotencyTokenPersistsAcrossRestart(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("dedup-persist");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        byte[] token = "persistent-token".getBytes();
+        EventHash firstHash;
+
+        try (ProducerContext ctx =
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
+            WriteResult first = ctx.writeEvent("first-payload".getBytes(), token);
+            firstHash = first.eventHash();
+        }
+
+        try (ProducerContext ctx =
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
+            WriteResult result = ctx.writeEvent("different-payload".getBytes(), token);
+            assertThat(result).isInstanceOf(WriteResult.Deduplicated.class);
+            assertThat(result.eventHash()).isEqualTo(firstHash);
+        }
+    }
+
+    @Test
+    @DisplayName("default fsync mode is PER_BATCH (matches T5 §9.1 / impl-guide week 1)")
+    void defaultFsyncModeIsPerBatch(@TempDir Path tmp) throws Exception {
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        tmp.resolve("d"), PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
+            assertThat(ctx.fsyncMode()).isEqualTo(FsyncMode.PER_BATCH);
+            assertThat(ctx.fsyncMode()).isEqualTo(ProducerContext.DEFAULT_FSYNC_MODE);
+        }
+    }
+
+    @Test
     @DisplayName("each fsync mode round-trips: write, restart, chain verifies")
     void allFsyncModesPersistAndVerify(@TempDir Path tmp) throws Exception {
         KeyPair keyPair = new KeyManager().generateKeyPair();
@@ -235,13 +472,7 @@ class SingleNodeProducerIntegrationTest {
             EventHash finalHead;
             try (ProducerContext ctx =
                     ProducerContext.open(
-                            dataDir,
-                            PRODUCER_ID,
-                            SHARD_ID,
-                            SEGMENT_SIZE,
-                            keyPair.getPrivate(),
-                            mode,
-                            16)) {
+                            dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair, mode, 16)) {
                 assertThat(ctx.fsyncMode()).isEqualTo(mode);
                 for (int i = 0; i < eventCount; i++) {
                     ctx.writeEvent(payload(i));
@@ -250,13 +481,7 @@ class SingleNodeProducerIntegrationTest {
             }
             try (ProducerContext ctx =
                     ProducerContext.open(
-                            dataDir,
-                            PRODUCER_ID,
-                            SHARD_ID,
-                            SEGMENT_SIZE,
-                            keyPair.getPrivate(),
-                            mode,
-                            16)) {
+                            dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair, mode, 16)) {
                 assertThat(ctx.currentHead())
                         .as("head must persist across restart for mode %s", mode)
                         .isEqualTo(finalHead);
@@ -289,7 +514,7 @@ class SingleNodeProducerIntegrationTest {
                         "warm",
                         SHARD_ID,
                         SEGMENT_SIZE,
-                        keyPair.getPrivate(),
+                        keyPair,
                         FsyncMode.OS,
                         DEFAULT_BATCH_SIZE_TEST)) {
             for (int i = 0; i < 1_000; i++) {
@@ -303,13 +528,7 @@ class SingleNodeProducerIntegrationTest {
             long start = System.nanoTime();
             try (ProducerContext ctx =
                     ProducerContext.open(
-                            dir,
-                            "perf",
-                            SHARD_ID,
-                            SEGMENT_SIZE,
-                            keyPair.getPrivate(),
-                            mode,
-                            batchSize)) {
+                            dir, "perf", SHARD_ID, SEGMENT_SIZE, keyPair, mode, batchSize)) {
                 for (int i = 0; i < eventCount; i++) {
                     ctx.writeEvent(payload);
                 }
@@ -347,7 +566,7 @@ class SingleNodeProducerIntegrationTest {
                         "warm",
                         SHARD_ID,
                         SEGMENT_SIZE,
-                        keyPair.getPrivate(),
+                        keyPair,
                         FsyncMode.OS,
                         DEFAULT_BATCH_SIZE_TEST)) {
             for (int i = 0; i < 5_000; i++) {
@@ -362,7 +581,7 @@ class SingleNodeProducerIntegrationTest {
                         "max",
                         SHARD_ID,
                         SEGMENT_SIZE,
-                        keyPair.getPrivate(),
+                        keyPair,
                         FsyncMode.OS,
                         DEFAULT_BATCH_SIZE_TEST)) {
             for (int i = 0; i < eventCount; i++) {
@@ -391,8 +610,7 @@ class SingleNodeProducerIntegrationTest {
 
         List<OndeEvent> originals = new ArrayList<>();
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             for (int i = 0; i < 20; i++) {
                 originals.add(ctx.writeEvent(payload(i)));
             }
@@ -414,6 +632,7 @@ class SingleNodeProducerIntegrationTest {
                             original.parentHash(),
                             original.hlc(),
                             original.schemaHash(),
+                            original.producerKeyFingerprint(),
                             mutated,
                             original.intendedAfter());
             assertThat(verifier.verify(preimage, original.producerSignature()))
@@ -426,6 +645,7 @@ class SingleNodeProducerIntegrationTest {
                             original.parentHash(),
                             original.hlc(),
                             original.schemaHash(),
+                            original.producerKeyFingerprint(),
                             original.payload(),
                             original.intendedAfter());
             assertThat(verifier.verify(originalPreimage, original.producerSignature()))
@@ -444,8 +664,7 @@ class SingleNodeProducerIntegrationTest {
         Path dataDir = tmp.resolve("codec");
         KeyPair keyPair = new KeyManager().generateKeyPair();
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             OndeEvent original = ctx.writeEvent(payload(42));
             byte[] encoded = OndeEventCodec.encode(original);
             OndeEvent decoded = OndeEventCodec.decode(encoded);
@@ -459,8 +678,7 @@ class SingleNodeProducerIntegrationTest {
         Path dataDir = tmp.resolve("fresh");
         KeyPair keyPair = new KeyManager().generateKeyPair();
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             assertThat(ctx.currentHead()).isEqualTo(EventHash.GENESIS);
             assertThat(ctx.events().hasNext()).isFalse();
             OndeEvent first = ctx.writeEvent("first".getBytes());
@@ -476,8 +694,7 @@ class SingleNodeProducerIntegrationTest {
         KeyPair keyPair = new KeyManager().generateKeyPair();
         EventHash recordedHead;
         try (ProducerContext ctx =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair)) {
             ctx.writeEvent("a".getBytes());
             ctx.writeEvent("b".getBytes());
             recordedHead = ctx.currentHead();
@@ -490,8 +707,7 @@ class SingleNodeProducerIntegrationTest {
         }
         // Sanity: closed-store access must not be tolerated.
         ProducerContext closed =
-                ProducerContext.open(
-                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate());
+                ProducerContext.open(dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair);
         closed.close();
         assertThatThrownBy(() -> closed.writeEvent("c".getBytes()))
                 .isInstanceOf(IllegalStateException.class);

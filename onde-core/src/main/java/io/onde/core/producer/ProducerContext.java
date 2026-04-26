@@ -8,17 +8,20 @@ import io.onde.core.cas.CasStore;
 import io.onde.core.chain.HashComputer;
 import io.onde.core.codec.OndeEventCodec;
 import io.onde.core.crypto.EventSigner;
+import io.onde.core.crypto.KeyFingerprint;
 import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
 import io.onde.core.segment.OndeSegment;
+import io.onde.core.segment.SegmentManager;
 import io.onde.core.time.HybridLogicalClock;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.PrivateKey;
+import java.security.KeyPair;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * Minimum viable wiring of the four week-1 subsystems — segment, CAS, HLC, signer — into the
@@ -28,6 +31,15 @@ import java.util.Objects;
  * integration test exercise all the pieces together. It does not implement segment rotation,
  * sharding, replication, schema resolution, or causal context propagation — those live in later
  * prompts.
+ *
+ * <h2>Threading contract</h2>
+ *
+ * <p><strong>Single-writer.</strong> Exactly one thread may call {@link #writeEvent(byte[])} and
+ * {@link #flush()}. The {@link CasStore} and {@link OndeSegment} are individually thread-safe but
+ * the per-instance {@code writesSinceFsync} counter and the underlying {@link OndeSegment#append}
+ * contract are not — exposing {@code writeEvent} to concurrent callers will silently corrupt the
+ * segment. Multi-writer support belongs in a later prompt that introduces a writer queue or
+ * shard-router. {@link #events()}, {@link #currentHead()}, and accessors are safe from any thread.
  *
  * <h2>Write sequence (per the prompt)</h2>
  *
@@ -50,13 +62,17 @@ public final class ProducerContext implements AutoCloseable {
     /** Default batch size for {@link FsyncMode#PER_BATCH}. */
     public static final int DEFAULT_BATCH_SIZE = 1000;
 
+    /** Default fsync mode — matches T5 §9.1 and the implementation guide week-1 default. */
+    public static final FsyncMode DEFAULT_FSYNC_MODE = FsyncMode.PER_BATCH;
+
     private final String producerId;
     private final int shardId;
-    private final OndeSegment segment;
+    private final SegmentManager segments;
     private final CasStore cas;
     private final HybridLogicalClock clock;
     private final EventSigner signer;
     private final byte[] schemaHash;
+    private final byte[] producerKeyFingerprint;
     private final String headKey;
     private final FsyncMode fsyncMode;
     private final int batchSize;
@@ -65,20 +81,22 @@ public final class ProducerContext implements AutoCloseable {
     private ProducerContext(
             String producerId,
             int shardId,
-            OndeSegment segment,
+            SegmentManager segments,
             CasStore cas,
             HybridLogicalClock clock,
             EventSigner signer,
             byte[] schemaHash,
+            byte[] producerKeyFingerprint,
             FsyncMode fsyncMode,
             int batchSize) {
         this.producerId = producerId;
         this.shardId = shardId;
-        this.segment = segment;
+        this.segments = segments;
         this.cas = cas;
         this.clock = clock;
         this.signer = signer;
         this.schemaHash = schemaHash;
+        this.producerKeyFingerprint = producerKeyFingerprint;
         this.headKey = CasStore.headKey(producerId, shardId);
         this.fsyncMode = fsyncMode;
         this.batchSize = batchSize;
@@ -100,74 +118,159 @@ public final class ProducerContext implements AutoCloseable {
      * "must survive process restart" constraint without persisting a separate clock file.
      */
     public static ProducerContext open(
-            Path dataDir, String producerId, int shardId, long segmentSize, PrivateKey privateKey)
+            Path dataDir, String producerId, int shardId, long segmentSize, KeyPair keyPair)
             throws IOException {
         return open(
                 dataDir,
                 producerId,
                 shardId,
                 segmentSize,
-                privateKey,
-                FsyncMode.OS,
+                keyPair,
+                DEFAULT_FSYNC_MODE,
                 DEFAULT_BATCH_SIZE);
     }
 
     /**
      * Open with an explicit fsync mode. {@code batchSize} is honoured only for {@link
      * FsyncMode#PER_BATCH} — for the other modes it is ignored.
+     *
+     * <p>Both halves of {@code keyPair} are needed: the private key drives the {@link EventSigner}
+     * and the public key derives the producer-key fingerprint that goes into every event's hash
+     * preimage (T28 §19.2).
      */
     public static ProducerContext open(
             Path dataDir,
             String producerId,
             int shardId,
             long segmentSize,
-            PrivateKey privateKey,
+            KeyPair keyPair,
             FsyncMode fsyncMode,
             int batchSize)
             throws IOException {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(producerId, "producerId");
-        Objects.requireNonNull(privateKey, "privateKey");
+        Objects.requireNonNull(keyPair, "keyPair");
+        Objects.requireNonNull(keyPair.getPrivate(), "keyPair.private");
+        Objects.requireNonNull(keyPair.getPublic(), "keyPair.public");
         Objects.requireNonNull(fsyncMode, "fsyncMode");
         if (batchSize <= 0) {
             throw new IllegalArgumentException("batchSize must be positive, got " + batchSize);
         }
 
         Files.createDirectories(dataDir);
-        Path segmentFile = dataDir.resolve(producerId + "-" + shardId + ".ondelog");
+        Path segmentDir = dataDir.resolve("segments");
         Path casPath = dataDir.resolve("cas");
 
-        OndeSegment segment = new OndeSegment(segmentFile, segmentSize);
         CasStore cas = new CasStore(casPath);
+        SegmentManager segments;
+        try {
+            segments = SegmentManager.open(segmentDir, producerId, shardId, segmentSize, cas);
+        } catch (IOException | RuntimeException e) {
+            cas.close();
+            throw e;
+        }
 
-        long initialHlc = recoverHlc(segment, cas, producerId, shardId);
+        long initialHlc = recoverHlc(segments, cas, producerId, shardId);
         HybridLogicalClock clock = new HybridLogicalClock(initialHlc);
-        EventSigner signer = new EventSigner(privateKey);
+        EventSigner signer = new EventSigner(keyPair.getPrivate());
         byte[] schemaHash = new byte[EventHash.LENGTH]; // placeholder — schema registry lands later
+        byte[] producerKeyFingerprint = KeyFingerprint.fingerprint(keyPair.getPublic());
 
         return new ProducerContext(
-                producerId, shardId, segment, cas, clock, signer, schemaHash, fsyncMode, batchSize);
+                producerId,
+                shardId,
+                segments,
+                cas,
+                clock,
+                signer,
+                schemaHash,
+                producerKeyFingerprint,
+                fsyncMode,
+                batchSize);
     }
 
     /**
      * Append, sign, and CAS-commit a new event with the given payload. Retries on CAS conflict — a
      * typical single-writer integration test never sees a conflict, but the retry is the correct
-     * semantics.
+     * semantics. No idempotency check (the call always appends).
+     *
+     * <p><strong>Single-writer only.</strong> Calling this concurrently from multiple threads will
+     * silently corrupt the active segment (overlapping writes via the underlying {@link
+     * OndeSegment#append}, which is not internally synchronised) and produce orphan records that
+     * fail chain verification. This is asserted by the contract test {@code
+     * SingleNodeProducerIntegrationTest.concurrentWritersBreakTheContract}.
      */
     public OndeEvent writeEvent(byte[] payload) throws IOException {
+        WriteResult result = writeEvent(payload, null);
+        // Without an idempotency token we cannot get a Deduplicated result.
+        return ((WriteResult.Written) result).event();
+    }
+
+    /**
+     * Idempotent write — checks {@code idempotencyToken} against the dedup index first.
+     *
+     * <p>If the token has already been used, the prior event's hash is returned in {@link
+     * WriteResult.Deduplicated}; nothing is appended to the chain. Otherwise a new event is built,
+     * signed, and CAS-committed exactly as in the no-token overload, and on success the token →
+     * hash mapping is recorded in the dedup index. This is the mechanism behind invariant I3 ("no
+     * duplicate ack per idempotency token").
+     *
+     * <p>Pass {@code null} for {@code idempotencyToken} to skip the dedup machinery entirely.
+     */
+    public WriteResult writeEvent(byte[] payload, byte[] idempotencyToken) throws IOException {
         Objects.requireNonNull(payload, "payload");
+        if (idempotencyToken != null) {
+            Optional<EventHash> existing = cas.getDedupEntry(idempotencyToken);
+            if (existing.isPresent()) {
+                return new WriteResult.Deduplicated(existing.get());
+            }
+        }
+        OndeEvent event = doWrite(payload);
+        if (idempotencyToken != null) {
+            // Best-effort put-if-absent. If a concurrent writer with the same token raced us
+            // and won, the false return tells us — but we have already written the event and
+            // committed the head. Surface the existing entry as deduplicated.
+            boolean inserted = cas.putDedupEntry(idempotencyToken, event.hash());
+            if (!inserted) {
+                EventHash other =
+                        cas.getDedupEntry(idempotencyToken)
+                                .orElseThrow(
+                                        () ->
+                                                new IllegalStateException(
+                                                        "putDedupEntry returned false but"
+                                                                + " getDedupEntry returned empty"));
+                return new WriteResult.Deduplicated(other);
+            }
+        }
+        return new WriteResult.Written(event);
+    }
+
+    private OndeEvent doWrite(byte[] payload) throws IOException {
         while (true) {
             EventHash currentHead = cas.getHead(producerId, shardId);
             long hlc = clock.now();
             byte[] preimage =
-                    HashComputer.preimage(currentHead, hlc, schemaHash, payload, List.of());
+                    HashComputer.preimage(
+                            currentHead,
+                            hlc,
+                            schemaHash,
+                            producerKeyFingerprint,
+                            payload,
+                            List.of());
             EventHash newHash = new EventHash(sha256(preimage));
             byte[] signature = signer.sign(preimage);
             OndeEvent event =
                     new OndeEvent(
-                            newHash, currentHead, hlc, schemaHash, payload, signature, List.of());
+                            newHash,
+                            currentHead,
+                            hlc,
+                            schemaHash,
+                            producerKeyFingerprint,
+                            payload,
+                            signature,
+                            List.of());
             byte[] encoded = OndeEventCodec.encode(event);
-            segment.append(encoded);
+            segments.append(encoded);
             if (cas.compareAndSwap(headKey, currentHead, newHash)) {
                 applyFsyncPolicy();
                 return event;
@@ -196,19 +299,25 @@ public final class ProducerContext implements AutoCloseable {
         }
     }
 
-    /** Iterate every event currently visible in the segment, in chain order. */
+    /** Iterate every event currently visible across all segments, in chain order. */
     public Iterator<OndeEvent> events() {
-        return OndeEventCodec.events(segment);
+        return OndeEventCodec.events(segments);
     }
 
-    /** Force segment + CAS WAL to disk. Establishes a durability barrier. */
+    /** Force segments + CAS WAL to disk. Establishes a durability barrier. */
     public void flush() throws IOException {
-        segment.fsync();
+        segments.fsync();
         cas.flush();
     }
 
+    /** Currently-active segment — exposed for tests that target on-disk byte ranges. */
     public OndeSegment segment() {
-        return segment;
+        return segments.activeSegment();
+    }
+
+    /** Segment manager — exposed for tests/diagnostics that need the closed-segment list. */
+    public SegmentManager segments() {
+        return segments;
     }
 
     public CasStore cas() {
@@ -244,7 +353,7 @@ public final class ProducerContext implements AutoCloseable {
             firstFailure = e;
         }
         try {
-            segment.close();
+            segments.close();
         } catch (IOException e) {
             if (firstFailure == null) {
                 firstFailure = e;
@@ -263,13 +372,13 @@ public final class ProducerContext implements AutoCloseable {
     }
 
     private static long recoverHlc(
-            OndeSegment segment, CasStore cas, String producerId, int shardId) {
+            SegmentManager segments, CasStore cas, String producerId, int shardId) {
         EventHash head = cas.getHead(producerId, shardId);
         if (head.equals(EventHash.GENESIS)) {
             return 0L;
         }
-        // Linear scan to find the head event. O(N) — acceptable on startup.
-        Iterator<OndeEvent> it = OndeEventCodec.events(segment);
+        // Linear scan across every segment to find the head event. O(N) — acceptable on startup.
+        Iterator<OndeEvent> it = OndeEventCodec.events(segments);
         long lastSeen = 0L;
         while (it.hasNext()) {
             OndeEvent e = it.next();

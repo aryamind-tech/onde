@@ -4,6 +4,8 @@
  */
 package io.onde.core.cas;
 
+import com.google.protobuf.InvalidProtocolBufferException;
+import io.onde.core.cas.proto.SegmentMetadata;
 import io.onde.core.event.EventHash;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -22,6 +24,7 @@ import org.rocksdb.OptimisticTransactionDB;
 import org.rocksdb.ReadOptions;
 import org.rocksdb.RocksDB;
 import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
 import org.rocksdb.Status;
 import org.rocksdb.Transaction;
 import org.rocksdb.WriteOptions;
@@ -225,6 +228,111 @@ public final class CasStore implements AutoCloseable {
         } catch (RocksDBException e) {
             throw new CasStoreException("getDedupEntry failed", e);
         }
+    }
+
+    // ----- cf_segments — segment metadata (T18 Read Cache; T32 §segment file index) -----
+
+    /**
+     * Persist (or overwrite) {@code metadata} for one segment of the given producer / shard.
+     * Idempotent — last write wins. Backed by Protobuf serialisation of {@link SegmentMetadata}.
+     */
+    public void putSegmentMetadata(
+            String producerId, int shardId, long segmentId, SegmentMetadata metadata) {
+        ensureOpen();
+        Objects.requireNonNull(producerId, "producerId");
+        Objects.requireNonNull(metadata, "metadata");
+        if (shardId < 0) {
+            throw new IllegalArgumentException("shardId must be non-negative");
+        }
+        if (segmentId < 0) {
+            throw new IllegalArgumentException("segmentId must be non-negative");
+        }
+        try {
+            db.put(
+                    segmentsCf,
+                    writeOptions,
+                    segmentKey(producerId, shardId, segmentId),
+                    metadata.toByteArray());
+        } catch (RocksDBException e) {
+            throw new CasStoreException(
+                    "putSegmentMetadata failed for " + producerId + "/" + shardId + "/" + segmentId,
+                    e);
+        }
+    }
+
+    /** Read back the metadata for one segment. */
+    public Optional<SegmentMetadata> getSegmentMetadata(
+            String producerId, int shardId, long segmentId) {
+        ensureOpen();
+        try {
+            byte[] value = db.get(segmentsCf, segmentKey(producerId, shardId, segmentId));
+            if (value == null) {
+                return Optional.empty();
+            }
+            return Optional.of(SegmentMetadata.parseFrom(value));
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getSegmentMetadata failed", e);
+        } catch (InvalidProtocolBufferException e) {
+            throw new CasStoreException("Corrupt segment metadata", e);
+        }
+    }
+
+    /**
+     * List every segment for the given producer / shard, in ascending {@code segmentId} order.
+     * Returns an empty list when no segments have been registered yet.
+     */
+    public List<SegmentMetadata> listSegments(String producerId, int shardId) {
+        ensureOpen();
+        Objects.requireNonNull(producerId, "producerId");
+        if (shardId < 0) {
+            throw new IllegalArgumentException("shardId must be non-negative");
+        }
+        byte[] prefix = segmentKeyPrefix(producerId, shardId);
+        List<SegmentMetadata> out = new ArrayList<>();
+        try (RocksIterator it = db.newIterator(segmentsCf, readOptions)) {
+            it.seek(prefix);
+            while (it.isValid()) {
+                byte[] k = it.key();
+                if (!startsWith(k, prefix)) {
+                    break;
+                }
+                try {
+                    out.add(SegmentMetadata.parseFrom(it.value()));
+                } catch (InvalidProtocolBufferException e) {
+                    throw new CasStoreException(
+                            "Corrupt segment metadata under "
+                                    + new String(k, StandardCharsets.UTF_8),
+                            e);
+                }
+                it.next();
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Build the cf_segments key. Segment id is rendered as a 16-digit zero-padded decimal so
+     * RocksDB's lexicographic iteration matches numeric order.
+     */
+    static byte[] segmentKey(String producerId, int shardId, long segmentId) {
+        return (producerId + "/" + shardId + "/" + String.format("%016d", segmentId))
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    static byte[] segmentKeyPrefix(String producerId, int shardId) {
+        return (producerId + "/" + shardId + "/").getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static boolean startsWith(byte[] key, byte[] prefix) {
+        if (key.length < prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (key[i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

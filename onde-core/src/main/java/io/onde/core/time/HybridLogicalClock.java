@@ -129,6 +129,13 @@ public final class HybridLogicalClock {
      * every previous return from this clock and every {@code receivedHlc} ever passed to {@link
      * #update(long)}.
      *
+     * <p>This is a strict-monotonic variant of HLC, not the literal Kulkarni 2014 algorithm: when
+     * wall-clock time equals the stored physical component we still bump the logical counter
+     * (Kulkarni would only bump it when wall &lt; stored). The resulting encoded {@code long} is
+     * strictly increasing on consecutive calls — a useful invariant for ordering events by encoded
+     * HLC alone — at the cost of being one tick "ahead" of plain Kulkarni in some cases. {@link
+     * #update(long)} below is plain Kulkarni.
+     *
      * <p>If the logical counter would overflow 16 bits within a single millisecond, the physical
      * component is bumped forward by one — the HLC may briefly run ahead of wall-clock time, but it
      * never regresses.
