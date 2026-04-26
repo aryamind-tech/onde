@@ -5,7 +5,10 @@
 package io.onde.core.chain;
 
 import io.onde.core.event.EventHash;
-import java.nio.ByteBuffer;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
@@ -35,6 +38,11 @@ import java.util.Objects;
  *
  * <p>This format is a wire contract: it must never change incompatibly without bumping a version
  * field somewhere in the chain (see prompt 03.x when schema versioning is introduced).
+ *
+ * <p>{@link #preimage(EventHash, long, byte[], byte[], List)} is exposed so the {@link
+ * io.onde.core.crypto.EventSigner} signs exactly the same byte sequence that {@link
+ * #computeHash(EventHash, long, byte[], byte[], List)} hashes — there is one canonical preimage,
+ * hashed for identity and signed for authenticity.
  */
 public final class HashComputer {
 
@@ -43,12 +51,22 @@ public final class HashComputer {
 
     private HashComputer() {}
 
-    /**
-     * Compute the SHA-256 of the canonical preimage assembled from the given components. The
-     * producer signature is not part of the preimage — signatures are computed over the resulting
-     * hash, not folded into it.
-     */
+    /** Compute the SHA-256 of the canonical preimage for an event. */
     public static EventHash computeHash(
+            EventHash parentHash,
+            long hlc,
+            byte[] schemaHash,
+            byte[] payload,
+            List<EventHash> intendedAfter) {
+        return new EventHash(
+                newSha256().digest(preimage(parentHash, hlc, schemaHash, payload, intendedAfter)));
+    }
+
+    /**
+     * Materialise the canonical preimage bytes for an event. Used by both {@link #computeHash} and
+     * the producer signer so identity and signature are bound to the exact same byte sequence.
+     */
+    public static byte[] preimage(
             EventHash parentHash,
             long hlc,
             byte[] schemaHash,
@@ -62,26 +80,36 @@ public final class HashComputer {
             throw new IllegalArgumentException(
                     "schemaHash must be " + EventHash.LENGTH + " bytes, got " + schemaHash.length);
         }
-
-        MessageDigest digest = newSha256();
-        parentHash.updateDigest(digest);
-        digest.update(longToBigEndian(hlc));
-        digest.update(schemaHash);
-
         long intendedBytesLong = (long) intendedAfter.size() * EventHash.LENGTH;
         if (intendedBytesLong > Integer.MAX_VALUE) {
             throw new IllegalArgumentException(
                     "intendedAfter list too large: " + intendedAfter.size());
         }
-        digest.update(intToBigEndian((int) intendedBytesLong));
-        for (EventHash h : intendedAfter) {
-            h.updateDigest(digest);
+        int intendedBytes = (int) intendedBytesLong;
+        int total =
+                EventHash.LENGTH
+                        + LONG_BYTES
+                        + EventHash.LENGTH
+                        + INT_BYTES
+                        + intendedBytes
+                        + INT_BYTES
+                        + payload.length;
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(total);
+        try (DataOutputStream dos = new DataOutputStream(baos)) {
+            dos.write(parentHash.toByteArray());
+            dos.writeLong(hlc);
+            dos.write(schemaHash);
+            dos.writeInt(intendedBytes);
+            for (EventHash h : intendedAfter) {
+                dos.write(h.toByteArray());
+            }
+            dos.writeInt(payload.length);
+            dos.write(payload);
+        } catch (IOException e) {
+            // ByteArrayOutputStream never throws — but the API forces us to handle it.
+            throw new UncheckedIOException("preimage assembly failed", e);
         }
-
-        digest.update(intToBigEndian(payload.length));
-        digest.update(payload);
-
-        return new EventHash(digest.digest());
+        return baos.toByteArray();
     }
 
     static MessageDigest newSha256() {
@@ -91,13 +119,5 @@ public final class HashComputer {
             // SHA-256 is required by every conforming JRE.
             throw new IllegalStateException("SHA-256 unavailable in this JRE", e);
         }
-    }
-
-    private static byte[] longToBigEndian(long value) {
-        return ByteBuffer.allocate(LONG_BYTES).putLong(value).array();
-    }
-
-    private static byte[] intToBigEndian(int value) {
-        return ByteBuffer.allocate(INT_BYTES).putInt(value).array();
     }
 }

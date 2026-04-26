@@ -1,0 +1,366 @@
+/*
+ * Copyright (c) 2026 The Onde Authors.
+ * Licensed under the Business Source License 1.1.
+ */
+package io.onde.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.onde.core.cas.CasStore;
+import io.onde.core.chain.ChainVerificationResult;
+import io.onde.core.chain.ChainVerifier;
+import io.onde.core.chain.HashComputer;
+import io.onde.core.codec.OndeEventCodec;
+import io.onde.core.crypto.EventSigner;
+import io.onde.core.crypto.KeyManager;
+import io.onde.core.crypto.SignatureVerifier;
+import io.onde.core.event.EventHash;
+import io.onde.core.event.OndeEvent;
+import io.onde.core.producer.ProducerContext;
+import io.onde.core.segment.OndeSegment;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.file.Path;
+import java.security.KeyPair;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.zip.CRC32;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * End-to-end integration test for the week-1 foundation: segment + hash chain + CAS + HLC + ECDSA.
+ * Exercises real implementations only — no mocks. Asserts the four invariants that matter for week
+ * 1: I2 (no chain break after ack), I3 (no double-write per CAS slot — one writer here so trivially
+ * satisfied), I5 (no undetected tampering), and durability across restart.
+ */
+class SingleNodeProducerIntegrationTest {
+
+    private static final String PRODUCER_ID = "payments";
+    private static final int SHARD_ID = 0;
+    private static final long SEGMENT_SIZE = 64L * 1024 * 1024;
+
+    @Test
+    @DisplayName("write 10k events; chain + signatures verify; survives restart; tamper detected")
+    void endToEnd(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("onde-data");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        SignatureVerifier verifier = new SignatureVerifier(keyPair.getPublic());
+
+        int eventCount = 10_000;
+        EventHash finalHead;
+
+        // 1. Write 10 000 events.
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            for (int i = 0; i < eventCount; i++) {
+                OndeEvent e = ctx.writeEvent(payload(i));
+                assertThat(e.hash()).isNotEqualTo(EventHash.GENESIS);
+            }
+            ctx.flush();
+            finalHead = ctx.currentHead();
+        }
+
+        // 2. Reopen and verify the chain end-to-end via ChainVerifier.
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            assertThat(ctx.currentHead())
+                    .as("CAS head must persist across restart")
+                    .isEqualTo(finalHead);
+
+            ChainVerificationResult result = ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
+            assertThat(result.isVerified())
+                    .as("chain verification result was: %s", result)
+                    .isTrue();
+            assertThat(((ChainVerificationResult.Verified) result).eventCount())
+                    .isEqualTo(eventCount);
+
+            // 3. Verify every signature against the producer public key.
+            //    Walk in chain order; each preimage is reconstructed from the
+            //    event's own fields (the same bytes that were signed).
+            Iterator<OndeEvent> it = ctx.events();
+            long lastHlc = -1L;
+            int verified = 0;
+            while (it.hasNext()) {
+                OndeEvent e = it.next();
+                byte[] preimage =
+                        HashComputer.preimage(
+                                e.parentHash(),
+                                e.hlc(),
+                                e.schemaHash(),
+                                e.payload(),
+                                e.intendedAfter());
+                assertThat(verifier.verify(preimage, e.producerSignature()))
+                        .as("signature verify failed at event %d", verified)
+                        .isTrue();
+                assertThat(e.hlc())
+                        .as("HLC must be strictly increasing within shard chain")
+                        .isGreaterThan(lastHlc);
+                lastHlc = e.hlc();
+                verified++;
+            }
+            assertThat(verified).isEqualTo(eventCount);
+
+            // 4. Write one more event after restart — proves the recovered HLC
+            //    monotonically continues and CAS still accepts updates.
+            OndeEvent extra = ctx.writeEvent(payload(eventCount));
+            assertThat(extra.hlc()).isGreaterThan(lastHlc);
+            assertThat(extra.parentHash()).isEqualTo(finalHead);
+            assertThat(ctx.currentHead()).isEqualTo(extra.hash());
+        }
+    }
+
+    @Test
+    @DisplayName("tampering with one event in the segment is detected at the exact index")
+    void tamperingDetectedAtExactIndex(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("tamper-data");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        int eventCount = 50;
+        int targetIndex = 17; // somewhere in the middle
+
+        // 1. Build the chain and locate the byte offset of the target event.
+        long victimOffset = -1L;
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            for (int i = 0; i < eventCount; i++) {
+                ctx.writeEvent(payload(i));
+            }
+            ctx.flush();
+            long pos = io.onde.core.segment.SegmentHeader.SIZE;
+            int idx = 0;
+            Iterator<byte[]> raw = ctx.segment().records();
+            while (raw.hasNext()) {
+                byte[] data = raw.next();
+                if (idx == targetIndex) {
+                    victimOffset = pos;
+                    break;
+                }
+                pos += OndeSegment.RECORD_OVERHEAD + data.length;
+                idx++;
+            }
+        }
+        assertThat(victimOffset).as("did not reach target index").isNotEqualTo(-1L);
+
+        // 2. Mutate the file out-of-band — flip one bit inside the payload region
+        //    AND repair the segment-level CRC. Without the CRC repair, OndeSegment's
+        //    tail-recovery on reopen would silently truncate the corrupted suffix and
+        //    we'd never see the chain-verifier failure we want to assert. Recomputing
+        //    the CRC keeps the segment happy; the chain verifier still detects the
+        //    tamper because the stored event hash no longer matches its (mutated)
+        //    preimage.
+        tamperPayloadAndRepairCrc(
+                dataDir.resolve(PRODUCER_ID + "-" + SHARD_ID + ".ondelog"), victimOffset);
+
+        // 3. Reopen and verify — the failure must surface at exactly targetIndex.
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            ChainVerificationResult result = ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
+            assertThat(result).isInstanceOf(ChainVerificationResult.Failed.class);
+            ChainVerificationResult.Failed failed = (ChainVerificationResult.Failed) result;
+            assertThat(failed.eventIndex())
+                    .as("expected failure at tampered index; reason was: %s", failed.reason())
+                    .isEqualTo((long) targetIndex);
+        }
+    }
+
+    @Test
+    @DisplayName("performance baseline — single-threaded, FSYNC_OS, target > 10 000 events/sec")
+    void performanceBaseline(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("perf-data");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        int eventCount = 100_000;
+        byte[] payload = new byte[256];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) i;
+        }
+
+        // Warm-up: 1 000 events outside the timed window so JIT and class
+        // loaders settle before measurement.
+        try (ProducerContext warmup =
+                ProducerContext.open(
+                        dataDir.resolve("warmup"),
+                        "warmup",
+                        SHARD_ID,
+                        SEGMENT_SIZE,
+                        keyPair.getPrivate())) {
+            for (int i = 0; i < 1_000; i++) {
+                warmup.writeEvent(payload);
+            }
+        }
+
+        long start = System.nanoTime();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir.resolve("hot"),
+                        "perf",
+                        SHARD_ID,
+                        SEGMENT_SIZE,
+                        keyPair.getPrivate())) {
+            for (int i = 0; i < eventCount; i++) {
+                ctx.writeEvent(payload);
+            }
+            // Single fsync at the end — FSYNC_OS mode has no per-write fsync.
+            ctx.flush();
+        }
+        long elapsedNanos = System.nanoTime() - start;
+        double seconds = elapsedNanos / 1_000_000_000.0;
+        double throughput = eventCount / seconds;
+        System.out.printf(
+                "[perf] producer write throughput: %,.0f events/sec (%,d events in %.2fs, %d-byte payloads)%n",
+                throughput, eventCount, seconds, payload.length);
+        assertThat(throughput)
+                .as("baseline target from prompt 01.06: > 10 000 events/sec on local SSD")
+                .isGreaterThan(10_000.0);
+    }
+
+    @Test
+    @DisplayName("modifying a single byte breaks signature verification at that event")
+    void signatureCheckCatchesTamperAtEventLevel(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("sig-tamper");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        SignatureVerifier verifier = new SignatureVerifier(keyPair.getPublic());
+
+        List<OndeEvent> originals = new ArrayList<>();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            for (int i = 0; i < 20; i++) {
+                originals.add(ctx.writeEvent(payload(i)));
+            }
+        }
+
+        // For each event, build a "tampered" variant where the payload's
+        // first byte is flipped, then re-derive the preimage. Signature
+        // verification must reject every such variant.
+        Set<EventHash> seenHashes = new HashSet<>();
+        EventSigner foreignSigner =
+                new EventSigner(new KeyManager().generateKeyPair().getPrivate());
+        for (OndeEvent original : originals) {
+            assertThat(seenHashes.add(original.hash())).isTrue();
+
+            byte[] mutated = original.payload();
+            mutated[0] ^= 0x01;
+            byte[] preimage =
+                    HashComputer.preimage(
+                            original.parentHash(),
+                            original.hlc(),
+                            original.schemaHash(),
+                            mutated,
+                            original.intendedAfter());
+            assertThat(verifier.verify(preimage, original.producerSignature()))
+                    .as("signature must NOT verify against tampered preimage")
+                    .isFalse();
+
+            // Sanity: the original preimage and signature do verify.
+            byte[] originalPreimage =
+                    HashComputer.preimage(
+                            original.parentHash(),
+                            original.hlc(),
+                            original.schemaHash(),
+                            original.payload(),
+                            original.intendedAfter());
+            assertThat(verifier.verify(originalPreimage, original.producerSignature()))
+                    .as("baseline: original signature must verify")
+                    .isTrue();
+
+            // And: a forged signature from a different producer fails.
+            byte[] foreignSig = foreignSigner.sign(originalPreimage);
+            assertThat(verifier.verify(originalPreimage, foreignSig)).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("codec round-trip: encode → decode → equal event")
+    void codecRoundTripIsIdentity(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("codec");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            OndeEvent original = ctx.writeEvent(payload(42));
+            byte[] encoded = OndeEventCodec.encode(original);
+            OndeEvent decoded = OndeEventCodec.decode(encoded);
+            assertThat(decoded).isEqualTo(original);
+        }
+    }
+
+    @Test
+    @DisplayName("opening on a path with no data starts from genesis")
+    void freshOpenStartsFromGenesis(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("fresh");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            assertThat(ctx.currentHead()).isEqualTo(EventHash.GENESIS);
+            assertThat(ctx.events().hasNext()).isFalse();
+            OndeEvent first = ctx.writeEvent("first".getBytes());
+            assertThat(first.parentHash()).isEqualTo(EventHash.GENESIS);
+            assertThat(ctx.currentHead()).isEqualTo(first.hash());
+        }
+    }
+
+    @Test
+    @DisplayName("CAS store remains queryable after producer context close")
+    void casStoreStateExposedThroughContext(@TempDir Path tmp) throws Exception {
+        Path dataDir = tmp.resolve("cas-expose");
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        EventHash recordedHead;
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate())) {
+            ctx.writeEvent("a".getBytes());
+            ctx.writeEvent("b".getBytes());
+            recordedHead = ctx.currentHead();
+            ctx.flush();
+        }
+        // Reopen the CAS store on its own (under the same path) and check
+        // the head is durable independently of the producer context.
+        try (CasStore standalone = new CasStore(dataDir.resolve("cas"))) {
+            assertThat(standalone.getHead(PRODUCER_ID, SHARD_ID)).isEqualTo(recordedHead);
+        }
+        // Sanity: closed-store access must not be tolerated.
+        ProducerContext closed =
+                ProducerContext.open(
+                        dataDir, PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, keyPair.getPrivate());
+        closed.close();
+        assertThatThrownBy(() -> closed.writeEvent("c".getBytes()))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    private static byte[] payload(int i) {
+        return ("event#" + i + ":" + "x".repeat(64)).getBytes();
+    }
+
+    /**
+     * Flip one bit inside the payload region of the record at {@code recordOffset}, then recompute
+     * and rewrite the segment-level CRC32 trailer so that {@link OndeSegment} accepts the read. The
+     * payload starts at offset {@code recordOffset + 4 + 80}: 4-byte length prefix, 32-byte parent
+     * hash, 8-byte HLC, 32-byte schema hash, 4-byte intended_after_byte_len (zero here), 4-byte
+     * payload length.
+     */
+    private static void tamperPayloadAndRepairCrc(Path file, long recordOffset) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "rw")) {
+            raf.seek(recordOffset);
+            int recordLen = raf.readInt();
+            byte[] data = new byte[recordLen];
+            raf.readFully(data);
+            int payloadByteOffset = 32 + 8 + 32 + 4 + 4; // first byte of payload
+            data[payloadByteOffset] ^= 0x40;
+            CRC32 crc = new CRC32();
+            crc.update(data);
+            raf.seek(recordOffset + OndeSegment.LENGTH_FIELD_SIZE);
+            raf.write(data);
+            raf.writeInt((int) crc.getValue());
+        }
+    }
+}

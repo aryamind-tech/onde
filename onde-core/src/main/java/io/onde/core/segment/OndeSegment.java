@@ -10,6 +10,8 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileChannel.MapMode;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
@@ -63,9 +65,14 @@ public final class OndeSegment implements AutoCloseable {
     /** Default segment size: 128 MiB. */
     public static final int DEFAULT_MAX_SIZE = 128 * 1024 * 1024;
 
-    static final int LENGTH_FIELD_SIZE = 4;
-    static final int CRC_FIELD_SIZE = 4;
-    static final int RECORD_OVERHEAD = LENGTH_FIELD_SIZE + CRC_FIELD_SIZE;
+    /** Bytes consumed by the length prefix in front of every record. */
+    public static final int LENGTH_FIELD_SIZE = 4;
+
+    /** Bytes consumed by the CRC32 trailer behind every record. */
+    public static final int CRC_FIELD_SIZE = 4;
+
+    /** Per-record framing overhead = length prefix + CRC trailer. */
+    public static final int RECORD_OVERHEAD = LENGTH_FIELD_SIZE + CRC_FIELD_SIZE;
 
     private final Path file;
     private final int maxSizeBytes;
@@ -203,6 +210,41 @@ public final class OndeSegment implements AutoCloseable {
                             offset, storedCrc, actualCrc));
         }
         return data;
+    }
+
+    /**
+     * Iterate over every published record from the start of the segment to the current write
+     * position. Snapshots the position at construction — records appended after iteration starts
+     * are not visible. Single-threaded use only: each {@link Iterator#next()} reads the next record
+     * sequentially and advances the cursor.
+     */
+    public Iterator<byte[]> records() {
+        if (closed) {
+            throw new IllegalStateException("Segment is closed: " + file);
+        }
+        final long endExclusive = writePosition.get();
+        return new Iterator<byte[]>() {
+            private long cursor = SegmentHeader.SIZE;
+
+            @Override
+            public boolean hasNext() {
+                return cursor < endExclusive;
+            }
+
+            @Override
+            public byte[] next() {
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
+                try {
+                    byte[] data = read(cursor);
+                    cursor += RECORD_OVERHEAD + data.length;
+                    return data;
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+        };
     }
 
     /** Force all written bytes to durable storage. */
