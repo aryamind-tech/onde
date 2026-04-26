@@ -17,6 +17,7 @@ import io.onde.core.crypto.KeyManager;
 import io.onde.core.crypto.SignatureVerifier;
 import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
+import io.onde.core.producer.FsyncMode;
 import io.onde.core.producer.ProducerContext;
 import io.onde.core.segment.OndeSegment;
 import java.io.IOException;
@@ -24,9 +25,11 @@ import java.io.RandomAccessFile;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.zip.CRC32;
 import org.junit.jupiter.api.DisplayName;
@@ -221,6 +224,163 @@ class SingleNodeProducerIntegrationTest {
                 .as("baseline target from prompt 01.06: > 10 000 events/sec on local SSD")
                 .isGreaterThan(10_000.0);
     }
+
+    @Test
+    @DisplayName("each fsync mode round-trips: write, restart, chain verifies")
+    void allFsyncModesPersistAndVerify(@TempDir Path tmp) throws Exception {
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        for (FsyncMode mode : FsyncMode.values()) {
+            Path dataDir = tmp.resolve("mode-" + mode);
+            int eventCount = 200;
+            EventHash finalHead;
+            try (ProducerContext ctx =
+                    ProducerContext.open(
+                            dataDir,
+                            PRODUCER_ID,
+                            SHARD_ID,
+                            SEGMENT_SIZE,
+                            keyPair.getPrivate(),
+                            mode,
+                            16)) {
+                assertThat(ctx.fsyncMode()).isEqualTo(mode);
+                for (int i = 0; i < eventCount; i++) {
+                    ctx.writeEvent(payload(i));
+                }
+                finalHead = ctx.currentHead();
+            }
+            try (ProducerContext ctx =
+                    ProducerContext.open(
+                            dataDir,
+                            PRODUCER_ID,
+                            SHARD_ID,
+                            SEGMENT_SIZE,
+                            keyPair.getPrivate(),
+                            mode,
+                            16)) {
+                assertThat(ctx.currentHead())
+                        .as("head must persist across restart for mode %s", mode)
+                        .isEqualTo(finalHead);
+                ChainVerificationResult result =
+                        ChainVerifier.verify(ctx.events(), EventHash.GENESIS);
+                assertThat(result)
+                        .as("chain verification result for mode %s", mode)
+                        .isInstanceOf(ChainVerificationResult.Verified.class);
+                assertThat(((ChainVerificationResult.Verified) result).eventCount())
+                        .isEqualTo(eventCount);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("fsync mode throughput comparison: PER_WRITE < PER_BATCH < OS")
+    void fsyncModeThroughputComparison(@TempDir Path tmp) throws Exception {
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        int eventCount = 5_000;
+        int batchSize = 100;
+        byte[] payload = new byte[256];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) i;
+        }
+
+        // Warm-up to settle JIT before any timed run.
+        try (ProducerContext warm =
+                ProducerContext.open(
+                        tmp.resolve("warm"),
+                        "warm",
+                        SHARD_ID,
+                        SEGMENT_SIZE,
+                        keyPair.getPrivate(),
+                        FsyncMode.OS,
+                        DEFAULT_BATCH_SIZE_TEST)) {
+            for (int i = 0; i < 1_000; i++) {
+                warm.writeEvent(payload);
+            }
+        }
+
+        Map<FsyncMode, Double> throughput = new EnumMap<>(FsyncMode.class);
+        for (FsyncMode mode : FsyncMode.values()) {
+            Path dir = tmp.resolve("tp-" + mode);
+            long start = System.nanoTime();
+            try (ProducerContext ctx =
+                    ProducerContext.open(
+                            dir,
+                            "perf",
+                            SHARD_ID,
+                            SEGMENT_SIZE,
+                            keyPair.getPrivate(),
+                            mode,
+                            batchSize)) {
+                for (int i = 0; i < eventCount; i++) {
+                    ctx.writeEvent(payload);
+                }
+                ctx.flush(); // final durability barrier so all modes are comparable
+            }
+            double seconds = (System.nanoTime() - start) / 1_000_000_000.0;
+            double tps = eventCount / seconds;
+            throughput.put(mode, tps);
+            System.out.printf(
+                    "[fsync %-9s batch=%4d] %,10.0f events/sec  (%,d events in %.2fs)%n",
+                    mode, mode == FsyncMode.PER_BATCH ? batchSize : 0, tps, eventCount, seconds);
+        }
+
+        // Relative ordering — PER_WRITE is the slowest, OS the fastest.
+        // PER_BATCH sits in between (both fsyncs are amortised over the batch).
+        assertThat(throughput.get(FsyncMode.PER_WRITE))
+                .as("PER_WRITE should be slower than PER_BATCH")
+                .isLessThan(throughput.get(FsyncMode.PER_BATCH));
+        assertThat(throughput.get(FsyncMode.PER_BATCH))
+                .as("PER_BATCH should be slower than OS")
+                .isLessThan(throughput.get(FsyncMode.OS));
+    }
+
+    @Test
+    @DisplayName("max throughput probe: smallest payload, FSYNC_OS, single writer")
+    void maxThroughputProbe(@TempDir Path tmp) throws Exception {
+        KeyPair keyPair = new KeyManager().generateKeyPair();
+        int eventCount = 200_000;
+        byte[] tinyPayload = new byte[16];
+
+        // Warm-up — let JIT compile the hot path before the measurement.
+        try (ProducerContext warm =
+                ProducerContext.open(
+                        tmp.resolve("warm"),
+                        "warm",
+                        SHARD_ID,
+                        SEGMENT_SIZE,
+                        keyPair.getPrivate(),
+                        FsyncMode.OS,
+                        DEFAULT_BATCH_SIZE_TEST)) {
+            for (int i = 0; i < 5_000; i++) {
+                warm.writeEvent(tinyPayload);
+            }
+        }
+
+        long start = System.nanoTime();
+        try (ProducerContext ctx =
+                ProducerContext.open(
+                        tmp.resolve("max"),
+                        "max",
+                        SHARD_ID,
+                        SEGMENT_SIZE,
+                        keyPair.getPrivate(),
+                        FsyncMode.OS,
+                        DEFAULT_BATCH_SIZE_TEST)) {
+            for (int i = 0; i < eventCount; i++) {
+                ctx.writeEvent(tinyPayload);
+            }
+            ctx.flush();
+        }
+        double seconds = (System.nanoTime() - start) / 1_000_000_000.0;
+        double tps = eventCount / seconds;
+        System.out.printf(
+                "[max throughput] %,.0f events/sec  (%,d events, %d-byte payloads, %.2fs)%n",
+                tps, eventCount, tinyPayload.length, seconds);
+        // No upper-bound assertion — this run documents the ceiling.
+        // The lower bound (sanity check) is still the prompt's 10 k/sec.
+        assertThat(tps).isGreaterThan(10_000.0);
+    }
+
+    private static final int DEFAULT_BATCH_SIZE_TEST = 1000;
 
     @Test
     @DisplayName("modifying a single byte breaks signature verification at that event")

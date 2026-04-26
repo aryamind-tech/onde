@@ -47,6 +47,9 @@ public final class ProducerContext implements AutoCloseable {
     /** Default size of the active segment file: 128 MiB. */
     public static final long DEFAULT_SEGMENT_SIZE = OndeSegment.DEFAULT_MAX_SIZE;
 
+    /** Default batch size for {@link FsyncMode#PER_BATCH}. */
+    public static final int DEFAULT_BATCH_SIZE = 1000;
+
     private final String producerId;
     private final int shardId;
     private final OndeSegment segment;
@@ -55,6 +58,9 @@ public final class ProducerContext implements AutoCloseable {
     private final EventSigner signer;
     private final byte[] schemaHash;
     private final String headKey;
+    private final FsyncMode fsyncMode;
+    private final int batchSize;
+    private long writesSinceFsync;
 
     private ProducerContext(
             String producerId,
@@ -63,7 +69,9 @@ public final class ProducerContext implements AutoCloseable {
             CasStore cas,
             HybridLogicalClock clock,
             EventSigner signer,
-            byte[] schemaHash) {
+            byte[] schemaHash,
+            FsyncMode fsyncMode,
+            int batchSize) {
         this.producerId = producerId;
         this.shardId = shardId;
         this.segment = segment;
@@ -72,6 +80,9 @@ public final class ProducerContext implements AutoCloseable {
         this.signer = signer;
         this.schemaHash = schemaHash;
         this.headKey = CasStore.headKey(producerId, shardId);
+        this.fsyncMode = fsyncMode;
+        this.batchSize = batchSize;
+        this.writesSinceFsync = 0L;
     }
 
     /**
@@ -91,9 +102,36 @@ public final class ProducerContext implements AutoCloseable {
     public static ProducerContext open(
             Path dataDir, String producerId, int shardId, long segmentSize, PrivateKey privateKey)
             throws IOException {
+        return open(
+                dataDir,
+                producerId,
+                shardId,
+                segmentSize,
+                privateKey,
+                FsyncMode.OS,
+                DEFAULT_BATCH_SIZE);
+    }
+
+    /**
+     * Open with an explicit fsync mode. {@code batchSize} is honoured only for {@link
+     * FsyncMode#PER_BATCH} — for the other modes it is ignored.
+     */
+    public static ProducerContext open(
+            Path dataDir,
+            String producerId,
+            int shardId,
+            long segmentSize,
+            PrivateKey privateKey,
+            FsyncMode fsyncMode,
+            int batchSize)
+            throws IOException {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(producerId, "producerId");
         Objects.requireNonNull(privateKey, "privateKey");
+        Objects.requireNonNull(fsyncMode, "fsyncMode");
+        if (batchSize <= 0) {
+            throw new IllegalArgumentException("batchSize must be positive, got " + batchSize);
+        }
 
         Files.createDirectories(dataDir);
         Path segmentFile = dataDir.resolve(producerId + "-" + shardId + ".ondelog");
@@ -107,7 +145,8 @@ public final class ProducerContext implements AutoCloseable {
         EventSigner signer = new EventSigner(privateKey);
         byte[] schemaHash = new byte[EventHash.LENGTH]; // placeholder — schema registry lands later
 
-        return new ProducerContext(producerId, shardId, segment, cas, clock, signer, schemaHash);
+        return new ProducerContext(
+                producerId, shardId, segment, cas, clock, signer, schemaHash, fsyncMode, batchSize);
     }
 
     /**
@@ -130,12 +169,30 @@ public final class ProducerContext implements AutoCloseable {
             byte[] encoded = OndeEventCodec.encode(event);
             segment.append(encoded);
             if (cas.compareAndSwap(headKey, currentHead, newHash)) {
+                applyFsyncPolicy();
                 return event;
             }
             // CAS lost — head moved underneath us. Loop and rebuild against
             // the new head. The just-appended record is now an orphan in
             // the segment; future readers skip orphans because the chain
             // walk follows hashes, not file offsets.
+        }
+    }
+
+    /** Honour the configured {@link FsyncMode} after a successful CAS commit. */
+    private void applyFsyncPolicy() throws IOException {
+        switch (fsyncMode) {
+            case PER_WRITE -> flush();
+            case PER_BATCH -> {
+                writesSinceFsync++;
+                if (writesSinceFsync >= batchSize) {
+                    flush();
+                    writesSinceFsync = 0L;
+                }
+            }
+            case OS -> {
+                // No-op — durability deferred until explicit flush() or OS page-cache flush.
+            }
         }
     }
 
@@ -168,6 +225,14 @@ public final class ProducerContext implements AutoCloseable {
 
     public EventHash currentHead() {
         return cas.getHead(producerId, shardId);
+    }
+
+    public FsyncMode fsyncMode() {
+        return fsyncMode;
+    }
+
+    public int batchSize() {
+        return batchSize;
     }
 
     @Override
