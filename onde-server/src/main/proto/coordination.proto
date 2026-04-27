@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+// Onde — etcd coordination payloads.
+//
+// Stored in etcd at /onde/producers/{producerId}/primary as the body of the
+// primary-ownership record. Updated atomically via etcd's Txn API on
+// promotion (T6 §11.1 fenced handover, invariant I4 — no double primary
+// per shard).
+//
+// Generation is monotonically increasing across the lifetime of a producer
+// and increments on each successful CAS. The {nodeId, generation} pair
+// uniquely identifies the current primary.
+
+package io.onde.proto.coordination;
+
+option java_package = "io.onde.proto.coordination";
+option java_multiple_files = true;
+option java_outer_classname = "CoordinationProto";
+
+message PrimaryRecord {
+    string node_id    = 1;
+    int64  generation = 2;
+}

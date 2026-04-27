@@ -8,6 +8,7 @@ import io.grpc.Server;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.onde.core.producer.ProducerContext;
 import io.onde.core.time.HybridLogicalClock;
+import io.onde.server.coordination.PrimarySelfCheck;
 import io.onde.server.replication.GracePeriodManager;
 import io.onde.server.replication.ReplicationStreamClient;
 import java.io.IOException;
@@ -72,17 +73,17 @@ public final class OndeNodeServer implements AutoCloseable {
      * {@link ProducerContext} it opened — closing the server closes the producer.
      */
     public static OndeNodeServer start(OndeNodeServerConfig config) throws IOException {
-        return start(config, null, null);
+        return start(config, null, null, null);
     }
 
     /**
      * Start a primary with a simple SYNC replication client (no DEGRADED handling). Pass {@code
      * null} for single-node deployments. For full T6 §11.1 grace-period semantics, use {@link
-     * #start(OndeNodeServerConfig, GracePeriodManager)} instead.
+     * #startWithGracePeriod(OndeNodeServerConfig, Function)} instead.
      */
     public static OndeNodeServer start(
             OndeNodeServerConfig config, ReplicationStreamClient replication) throws IOException {
-        return start(config, replication, (Function<ProducerContext, GracePeriodManager>) null);
+        return start(config, replication, null, null);
     }
 
     /**
@@ -95,13 +96,26 @@ public final class OndeNodeServer implements AutoCloseable {
             OndeNodeServerConfig config,
             Function<ProducerContext, GracePeriodManager> managerFactory)
             throws IOException {
-        return start(config, null, Objects.requireNonNull(managerFactory, "managerFactory"));
+        return start(config, null, Objects.requireNonNull(managerFactory, "managerFactory"), null);
+    }
+
+    /**
+     * Start a primary with the etcd-backed fencing-token self-check (T6 §10.2). Refuses writes when
+     * etcd shows a generation newer than {@code selfCheck.expectedGeneration}.
+     */
+    public static OndeNodeServer startWithSelfCheck(
+            OndeNodeServerConfig config,
+            ReplicationStreamClient replication,
+            PrimarySelfCheck selfCheck)
+            throws IOException {
+        return start(config, replication, null, Objects.requireNonNull(selfCheck, "selfCheck"));
     }
 
     private static OndeNodeServer start(
             OndeNodeServerConfig config,
             ReplicationStreamClient replication,
-            Function<ProducerContext, GracePeriodManager> managerFactory)
+            Function<ProducerContext, GracePeriodManager> managerFactory,
+            PrimarySelfCheck selfCheck)
             throws IOException {
         Objects.requireNonNull(config, "config");
         if (config.tlsEnabled()) {
@@ -138,6 +152,7 @@ public final class OndeNodeServer implements AutoCloseable {
                         clock,
                         replication,
                         gracePeriod,
+                        selfCheck,
                         OndeNodeServiceImpl.DEFAULT_REPLICATION_TIMEOUT);
 
         // One virtual thread per request — scales to thousands of concurrent calls without a

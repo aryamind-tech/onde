@@ -34,6 +34,7 @@ public final class BackupNodeServer implements AutoCloseable {
     private final OndeNodeServerConfig config;
     private final ProducerContext follower;
     private final HybridLogicalClock clock;
+    private final BackupNodeServiceImpl service;
     private final ExecutorService handlerExecutor;
     private final Server grpcServer;
     private volatile boolean closed;
@@ -42,13 +43,25 @@ public final class BackupNodeServer implements AutoCloseable {
             OndeNodeServerConfig config,
             ProducerContext follower,
             HybridLogicalClock clock,
+            BackupNodeServiceImpl service,
             ExecutorService handlerExecutor,
             Server grpcServer) {
         this.config = config;
         this.follower = follower;
         this.clock = clock;
+        this.service = service;
         this.handlerExecutor = handlerExecutor;
         this.grpcServer = grpcServer;
+    }
+
+    /** Flip this backup into primary mode — accepts client appends from now on. */
+    public void promote() {
+        service.promote();
+    }
+
+    /** Whether this backup has been promoted to primary. */
+    public boolean isPromoted() {
+        return service.isPromoted();
     }
 
     public static BackupNodeServer start(OndeNodeServerConfig config) throws IOException {
@@ -90,7 +103,7 @@ public final class BackupNodeServer implements AutoCloseable {
             }
             throw e;
         }
-        return new BackupNodeServer(config, follower, clock, handlerExecutor, grpcServer);
+        return new BackupNodeServer(config, follower, clock, service, handlerExecutor, grpcServer);
     }
 
     public int port() {

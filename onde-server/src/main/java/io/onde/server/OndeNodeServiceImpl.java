@@ -22,6 +22,7 @@ import io.onde.proto.PullRequest;
 import io.onde.proto.PullResponse;
 import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
+import io.onde.server.coordination.PrimarySelfCheck;
 import io.onde.server.replication.GracePeriodManager;
 import io.onde.server.replication.ReplicationStreamClient;
 import io.onde.server.replication.WriteUnavailableException;
@@ -65,13 +66,14 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
     private final HybridLogicalClock clock;
     private final ReplicationStreamClient replication;
     private final GracePeriodManager gracePeriod;
+    private final PrimarySelfCheck selfCheck;
     private final Duration replicationTimeout;
 
     /** Single-writer lock for {@code producer.writeEvent}. */
     private final Object writeLock = new Object();
 
     public OndeNodeServiceImpl(ProducerContext producer, HybridLogicalClock clock) {
-        this(producer, clock, null, null, DEFAULT_REPLICATION_TIMEOUT);
+        this(producer, clock, null, null, null, DEFAULT_REPLICATION_TIMEOUT);
     }
 
     /**
@@ -83,6 +85,9 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
      *     full HEALTHY/DEGRADED/WRITE_BLOCKED state machine of T6 §11.1 — durability follows the
      *     manager's decision and {@link WriteUnavailableException} is surfaced as {@code
      *     Status.UNAVAILABLE} once the grace period expires
+     * @param selfCheck if non-null, runs before each ack — if etcd shows a newer generation than
+     *     this node's, the write is refused with {@code Status.FAILED_PRECONDITION} (invariant I4
+     *     fencing, T6 §10.2)
      * @param replicationTimeout per-event timeout for the simple (no grace-period) path
      */
     public OndeNodeServiceImpl(
@@ -90,17 +95,35 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
             HybridLogicalClock clock,
             ReplicationStreamClient replication,
             GracePeriodManager gracePeriod,
+            PrimarySelfCheck selfCheck,
             Duration replicationTimeout) {
         this.producer = Objects.requireNonNull(producer, "producer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.replication = replication;
         this.gracePeriod = gracePeriod;
+        this.selfCheck = selfCheck;
         this.replicationTimeout = Objects.requireNonNull(replicationTimeout, "replicationTimeout");
     }
 
     @Override
     public void append(AppendRequest request, StreamObserver<AppendResponse> response) {
         try {
+            // Fencing token check before doing any work — refuse the write loudly if a newer
+            // primary has been elected. Per T29, an etcd outage is treated as "continue on
+            // existing generation" rather than freezing the data plane.
+            if (selfCheck != null) {
+                PrimarySelfCheck.Outcome outcome = selfCheck.verify();
+                if (outcome == PrimarySelfCheck.Outcome.FENCED) {
+                    response.onError(
+                            Status.FAILED_PRECONDITION
+                                    .withDescription(
+                                            "primary fenced — newer generation has been elected"
+                                                    + " (T6 §10.2). Refusing write to prevent"
+                                                    + " split-brain.")
+                                    .asRuntimeException());
+                    return;
+                }
+            }
             byte[] token =
                     request.getIdempotencyToken().isEmpty()
                             ? null

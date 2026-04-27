@@ -10,6 +10,7 @@ import io.grpc.stub.StreamObserver;
 import io.onde.core.event.OndeEvent;
 import io.onde.core.producer.ProducerContext;
 import io.onde.core.producer.ReplicationException;
+import io.onde.core.producer.WriteResult;
 import io.onde.core.time.HybridLogicalClock;
 import io.onde.proto.AppendRequest;
 import io.onde.proto.AppendResponse;
@@ -21,6 +22,7 @@ import io.onde.proto.PullResponse;
 import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Backup-side gRPC service. Implements only {@code replicate} and {@code heartbeat}; rejects
@@ -48,6 +50,8 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
     private final ProducerContext follower;
     private final HybridLogicalClock clock;
     private final String nodeId;
+    private final AtomicBoolean promoted = new AtomicBoolean(false);
+    private final Object writeLock = new Object();
 
     public BackupNodeServiceImpl(
             ProducerContext follower, HybridLogicalClock clock, String nodeId) {
@@ -56,20 +60,119 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId");
     }
 
+    /**
+     * Flip this service from backup to primary. After this call, {@link #append} accepts client
+     * writes via the underlying producer, and {@link #replicate} continues to accept any in-flight
+     * messages from the (now demoted) prior primary as normal — those will fail the
+     * chain-continuity check on the producer side and surface as {@code FAILED_PRECONDITION}, which
+     * is the correct behaviour: we must not accept replicated events after assuming primary role.
+     */
+    public void promote() {
+        promoted.set(true);
+    }
+
+    /** Whether this backup has been promoted to primary. */
+    public boolean isPromoted() {
+        return promoted.get();
+    }
+
     @Override
     public void append(AppendRequest request, StreamObserver<AppendResponse> response) {
-        response.onError(
-                Status.UNAVAILABLE
-                        .withDescription("this node is a backup — connect to the primary to write")
-                        .asRuntimeException());
+        if (!promoted.get()) {
+            response.onError(
+                    Status.UNAVAILABLE
+                            .withDescription(
+                                    "this node is a backup — connect to the primary to write")
+                            .asRuntimeException());
+            return;
+        }
+        // After promotion, write through the (formerly follower) producer. Replication is not
+        // wired to a new backup yet — that is a future prompt. Durability is reported as
+        // LOCAL until cross-region replication targets are added.
+        try {
+            byte[] token =
+                    request.getIdempotencyToken().isEmpty()
+                            ? null
+                            : request.getIdempotencyToken().toByteArray();
+            byte[] payload = request.getPayload().toByteArray();
+            WriteResult result;
+            synchronized (writeLock) {
+                result = follower.writeEvent(payload, token);
+            }
+            response.onNext(
+                    AppendResponse.newBuilder()
+                            .setEventHash(ByteString.copyFrom(result.eventHash().toByteArray()))
+                            .setDurability(AppendResponse.Durability.LOCAL)
+                            .setThrottleHint(AppendResponse.WriteThrottleHint.NONE)
+                            .build());
+            response.onCompleted();
+        } catch (Throwable t) {
+            response.onError(
+                    Status.INTERNAL
+                            .withDescription("append (post-promotion) failed: " + t.getMessage())
+                            .withCause(t)
+                            .asRuntimeException());
+        }
     }
 
     @Override
     public void pull(PullRequest request, StreamObserver<PullResponse> response) {
-        response.onError(
-                Status.UNAVAILABLE
-                        .withDescription("this node is a backup — read from the primary (T6 §11.1)")
-                        .asRuntimeException());
+        if (!promoted.get()) {
+            response.onError(
+                    Status.UNAVAILABLE
+                            .withDescription(
+                                    "this node is a backup — read from the primary (T6 §11.1)")
+                            .asRuntimeException());
+            return;
+        }
+        // After promotion, delegate to the standard pull walk — same logic as the primary's
+        // service. Re-implemented here rather than shared because the two service classes are
+        // intentionally distinct types (T6 §11.1 promotion handover).
+        try {
+            com.google.protobuf.ByteString fromHashBs = request.getFromHash();
+            io.onde.core.event.EventHash fromHash =
+                    fromHashBs.isEmpty()
+                            ? io.onde.core.event.EventHash.GENESIS
+                            : new io.onde.core.event.EventHash(fromHashBs.toByteArray());
+            int maxEvents = request.getMaxEvents() <= 0 ? 1000 : request.getMaxEvents();
+            int maxBytes = request.getMaxBytes() <= 0 ? 1 << 20 : request.getMaxBytes();
+            PullResponse.Builder builder = PullResponse.newBuilder();
+            int collected = 0;
+            int byteBudget = 0;
+            io.onde.core.event.EventHash lastHash = fromHash;
+            boolean inRange = fromHash.equals(io.onde.core.event.EventHash.GENESIS);
+            for (java.util.Iterator<OndeEvent> it = follower.events(); it.hasNext(); ) {
+                OndeEvent e = it.next();
+                if (!inRange) {
+                    if (e.parentHash().equals(fromHash)) {
+                        inRange = true;
+                    } else {
+                        continue;
+                    }
+                }
+                io.onde.proto.OndeEventProto proto = OndeNodeServiceImpl.toProto(e);
+                int size = proto.getSerializedSize();
+                if (collected > 0 && byteBudget + size > maxBytes) {
+                    break;
+                }
+                builder.addEvents(proto);
+                byteBudget += size;
+                collected++;
+                lastHash = e.hash();
+                if (collected >= maxEvents) {
+                    break;
+                }
+            }
+            builder.setNextHash(ByteString.copyFrom(lastHash.toByteArray()));
+            response.onNext(builder.build());
+            response.onCompleted();
+        } catch (Throwable t) {
+            response.onError(
+                    Status.INTERNAL
+                            .withDescription("pull (post-promotion) failed: " + t.getMessage())
+                            .withCause(t)
+                            .asRuntimeException());
+        }
     }
 
     @Override
