@@ -78,6 +78,14 @@ public final class ProducerContext implements AutoCloseable {
     private final int batchSize;
     private long writesSinceFsync;
 
+    /**
+     * Internal monitor for {@link #appendReplicatedEvent(io.onde.core.event.OndeEvent)}. Kept
+     * separate from {@link #writeEvent} (which is single-writer-from-caller) so a primary that is
+     * also receiving replication into a follower instance does not artificially serialise its own
+     * writes through this lock.
+     */
+    private final Object replicationLock = new Object();
+
     private ProducerContext(
             String producerId,
             int shardId,
@@ -243,6 +251,50 @@ public final class ProducerContext implements AutoCloseable {
             }
         }
         return new WriteResult.Written(event);
+    }
+
+    /**
+     * Append an event received via SYNC replication from the primary (T6 §11.1). The event is
+     * written as-is — its hash, signature, HLC, and producer-key fingerprint are not recomputed;
+     * the primary already produced and signed it. This call validates only chain continuity: the
+     * event's {@code parent_hash} must equal the local chain head, and the subsequent CAS swap must
+     * succeed.
+     *
+     * <p>Unlike {@link #writeEvent(byte[])}, this method is internally synchronised and may be
+     * invoked from any thread. The intended caller is the gRPC bidi-stream handler on the follower,
+     * which delivers events in the order the primary committed them.
+     *
+     * <p>The follower's {@link io.onde.core.time.HybridLogicalClock HLC} is advanced past the
+     * event's HLC so that any future writes after promotion produce strictly greater HLCs.
+     *
+     * @throws ReplicationException if {@code event.parentHash()} does not equal the local head
+     *     (chain break) or if the local CAS swap fails (concurrent writer detected — should not
+     *     happen on a healthy follower)
+     */
+    public void appendReplicatedEvent(OndeEvent event) throws IOException, ReplicationException {
+        Objects.requireNonNull(event, "event");
+        synchronized (replicationLock) {
+            EventHash currentHead = cas.getHead(producerId, shardId);
+            if (!event.parentHash().equals(currentHead)) {
+                throw new ReplicationException(
+                        "chain break at follower: event "
+                                + event.hash()
+                                + " has parent "
+                                + event.parentHash()
+                                + " but local head is "
+                                + currentHead);
+            }
+            byte[] encoded = OndeEventCodec.encode(event);
+            segments.append(encoded);
+            if (!cas.compareAndSwap(headKey, currentHead, event.hash())) {
+                throw new ReplicationException(
+                        "follower CAS swap failed for event "
+                                + event.hash()
+                                + " — head moved unexpectedly (concurrent writer?)");
+            }
+            clock.update(event.hlc());
+            applyFsyncPolicy();
+        }
     }
 
     private OndeEvent doWrite(byte[] payload) throws IOException {

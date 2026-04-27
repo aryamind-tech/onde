@@ -192,4 +192,44 @@ class CasStoreTest {
         store.close();
         store.close();
     }
+
+    @Test
+    void degradationEntryRoundTripAndRestoreMark(@TempDir Path tmp) {
+        try (CasStore store = new CasStore(tmp.resolve("db-deg"))) {
+            EventHash a = hash(1);
+            EventHash b = hash(2);
+            io.onde.core.cas.proto.DegradationMetadata mdA =
+                    io.onde.core.cas.proto.DegradationMetadata.newBuilder()
+                            .setDegradationWindowId("win-1")
+                            .setDegradedAt(1_700_000_000_000L)
+                            .build();
+            io.onde.core.cas.proto.DegradationMetadata mdB =
+                    io.onde.core.cas.proto.DegradationMetadata.newBuilder()
+                            .setDegradationWindowId("win-1")
+                            .setDegradedAt(1_700_000_000_001L)
+                            .build();
+            store.putDegradationEntry(a, mdA);
+            store.putDegradationEntry(b, mdB);
+
+            assertEquals(java.util.Optional.of(mdA), store.getDegradationEntry(a));
+            assertEquals(java.util.Optional.of(mdB), store.getDegradationEntry(b));
+            assertEquals(java.util.Optional.empty(), store.getDegradationEntry(hash(99)));
+
+            // Both pending until restored.
+            assertTrue(store.listPendingDegradedEvents().contains(a));
+            assertTrue(store.listPendingDegradedEvents().contains(b));
+            assertEquals(2, store.listPendingDegradedEvents().size());
+
+            // Mark one restored — only the other remains pending.
+            store.markEventRestored(a, 1_700_000_002_000L);
+            assertEquals(
+                    1_700_000_002_000L, store.getDegradationEntry(a).orElseThrow().getRestoredAt());
+            assertFalse(store.listPendingDegradedEvents().contains(a));
+            assertTrue(store.listPendingDegradedEvents().contains(b));
+
+            // markEventRestored on an unknown event is a no-op (no error).
+            store.markEventRestored(hash(99), 1_700_000_003_000L);
+            assertEquals(java.util.Optional.empty(), store.getDegradationEntry(hash(99)));
+        }
+    }
 }

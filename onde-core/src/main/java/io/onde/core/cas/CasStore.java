@@ -5,6 +5,7 @@
 package io.onde.core.cas;
 
 import com.google.protobuf.InvalidProtocolBufferException;
+import io.onde.core.cas.proto.DegradationMetadata;
 import io.onde.core.cas.proto.SegmentMetadata;
 import io.onde.core.event.EventHash;
 import java.nio.charset.StandardCharsets;
@@ -61,12 +62,14 @@ public final class CasStore implements AutoCloseable {
     private static final String CF_HEADS = "cf_heads";
     private static final String CF_DEDUP = "cf_dedup";
     private static final String CF_SEGMENTS = "cf_segments";
+    private static final String CF_DEGRADATION = "cf_degradation";
 
     private final OptimisticTransactionDB db;
     private final ColumnFamilyHandle defaultCf;
     private final ColumnFamilyHandle headsCf;
     private final ColumnFamilyHandle dedupCf;
     private final ColumnFamilyHandle segmentsCf;
+    private final ColumnFamilyHandle degradationCf;
     private final DBOptions dbOptions;
     private final ColumnFamilyOptions cfOptions;
     private final WriteOptions writeOptions;
@@ -95,7 +98,9 @@ public final class CasStore implements AutoCloseable {
                         new ColumnFamilyDescriptor(
                                 CF_DEDUP.getBytes(StandardCharsets.UTF_8), cfOptions),
                         new ColumnFamilyDescriptor(
-                                CF_SEGMENTS.getBytes(StandardCharsets.UTF_8), cfOptions));
+                                CF_SEGMENTS.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_DEGRADATION.getBytes(StandardCharsets.UTF_8), cfOptions));
         List<ColumnFamilyHandle> handles = new ArrayList<>(descriptors.size());
 
         OptimisticTransactionDB opened;
@@ -114,6 +119,7 @@ public final class CasStore implements AutoCloseable {
         this.headsCf = handles.get(1);
         this.dedupCf = handles.get(2);
         this.segmentsCf = handles.get(3);
+        this.degradationCf = handles.get(4);
         this.writeOptions = new WriteOptions();
         this.readOptions = new ReadOptions();
     }
@@ -335,6 +341,89 @@ public final class CasStore implements AutoCloseable {
         return true;
     }
 
+    // ----- cf_degradation — DEGRADED window metadata (T5 §10.3, T6 §11.1) -----
+
+    /**
+     * Record an event as written during a DEGRADED window. {@code metadata.restored_at} should be
+     * {@code 0} on the initial write — call {@link #markEventRestored(EventHash, long)} once the
+     * backup acks the replayed event.
+     */
+    public void putDegradationEntry(EventHash eventHash, DegradationMetadata metadata) {
+        ensureOpen();
+        Objects.requireNonNull(eventHash, "eventHash");
+        Objects.requireNonNull(metadata, "metadata");
+        try {
+            db.put(degradationCf, writeOptions, eventHash.toByteArray(), metadata.toByteArray());
+        } catch (RocksDBException e) {
+            throw new CasStoreException("putDegradationEntry failed for " + eventHash.toHex(), e);
+        }
+    }
+
+    /**
+     * @return the degradation metadata for the event, or {@link Optional#empty()} if the event was
+     *     written cleanly (REGIONAL durability)
+     */
+    public Optional<DegradationMetadata> getDegradationEntry(EventHash eventHash) {
+        ensureOpen();
+        Objects.requireNonNull(eventHash, "eventHash");
+        try {
+            byte[] value = db.get(degradationCf, eventHash.toByteArray());
+            if (value == null) {
+                return Optional.empty();
+            }
+            return Optional.of(DegradationMetadata.parseFrom(value));
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getDegradationEntry failed", e);
+        } catch (InvalidProtocolBufferException e) {
+            throw new CasStoreException("Corrupt degradation metadata", e);
+        }
+    }
+
+    /**
+     * Mark a previously-DEGRADED event as recovered: sets {@code restored_at} on the existing
+     * cf_degradation entry. No-op if the event has no entry. The entry is intentionally kept (not
+     * deleted) so audits can prove the event ever passed through DEGRADED — see T5 §10.3 "An
+     * auditor querying Onde Witness sees the complete history including degradation windows".
+     */
+    public void markEventRestored(EventHash eventHash, long restoredAtMillis) {
+        ensureOpen();
+        Objects.requireNonNull(eventHash, "eventHash");
+        Optional<DegradationMetadata> existing = getDegradationEntry(eventHash);
+        if (existing.isEmpty()) {
+            return;
+        }
+        DegradationMetadata updated =
+                existing.get().toBuilder().setRestoredAt(restoredAtMillis).build();
+        putDegradationEntry(eventHash, updated);
+    }
+
+    /**
+     * List degradation entries whose {@code restored_at} is still 0 — the set of events that remain
+     * unreplayed after a DEGRADED window closed. Exposed for monitoring and for the recovery replay
+     * loop in {@code GracePeriodManager}.
+     */
+    public List<EventHash> listPendingDegradedEvents() {
+        ensureOpen();
+        List<EventHash> out = new ArrayList<>();
+        try (RocksIterator it = db.newIterator(degradationCf, readOptions)) {
+            it.seekToFirst();
+            while (it.isValid()) {
+                try {
+                    DegradationMetadata md = DegradationMetadata.parseFrom(it.value());
+                    if (md.getRestoredAt() == 0L) {
+                        out.add(new EventHash(it.key()));
+                    }
+                } catch (InvalidProtocolBufferException e) {
+                    throw new CasStoreException(
+                            "Corrupt degradation metadata under " + new EventHash(it.key()).toHex(),
+                            e);
+                }
+                it.next();
+            }
+        }
+        return out;
+    }
+
     /**
      * Force the WAL to disk. Establishes a durability barrier — every successful write that
      * completed before this call survives JVM crash (and OS crash, modulo the disk's own write
@@ -361,6 +450,7 @@ public final class CasStore implements AutoCloseable {
         }
         // Close in reverse construction order so handles are released
         // before the database backing them.
+        closeQuietly(degradationCf);
         closeQuietly(segmentsCf);
         closeQuietly(dedupCf);
         closeQuietly(headsCf);

@@ -46,6 +46,19 @@ public record OndeEvent(
         byte[] payload,
         byte[] producerSignature,
         List<EventHash> intendedAfter) {
+    /**
+     * Maximum number of causal references per event. Limits preimage size and memory allocation.
+     * Workflows requiring more than this should use segment-level Merkle references instead of
+     * individual event hashes.
+     */
+    public static final int MAX_INTENDED_AFTER_SIZE = 128;
+
+    /**
+     * Maximum payload size per event. For larger data, store externally and reference by hash in
+     * the payload. Events approaching this limit should be reviewed — large payloads impact segment
+     * rotation frequency and replication throughput.
+     */
+    public static final int MAX_PAYLOAD_BYTES = 10 * 1024 * 1024;
 
     public OndeEvent {
         Objects.requireNonNull(hash, "hash");
@@ -66,50 +79,53 @@ public record OndeEvent(
                             + " bytes, got "
                             + producerKeyFingerprint.length);
         }
-        // Defensive copies so the record is structurally immutable.
+        if (payload.length > MAX_PAYLOAD_BYTES) {
+            throw new IllegalArgumentException(
+                    "payload exceeds maximum of "
+                            + MAX_PAYLOAD_BYTES
+                            + " bytes, got "
+                            + payload.length);
+        }
+
         schemaHash = schemaHash.clone();
         producerKeyFingerprint = producerKeyFingerprint.clone();
         payload = payload.clone();
         producerSignature = producerSignature.clone();
         intendedAfter = List.copyOf(intendedAfter);
+
+        if (intendedAfter.size() > MAX_INTENDED_AFTER_SIZE) {
+            throw new IllegalArgumentException(
+                    "intendedAfter exceeds maximum of "
+                            + MAX_INTENDED_AFTER_SIZE
+                            + " references, got "
+                            + intendedAfter.size());
+        }
     }
 
-    /** Defensive copy — the returned array is owned by the caller. */
     @Override
     public byte[] schemaHash() {
         return schemaHash.clone();
     }
 
-    /** Defensive copy — the returned array is owned by the caller. */
     @Override
     public byte[] producerKeyFingerprint() {
         return producerKeyFingerprint.clone();
     }
 
-    /** Defensive copy — the returned array is owned by the caller. */
     @Override
     public byte[] payload() {
         return payload.clone();
     }
 
-    /** Defensive copy — the returned array is owned by the caller. */
     @Override
     public byte[] producerSignature() {
         return producerSignature.clone();
     }
 
-    /**
-     * Override the record-generated {@code equals} so byte-array fields are compared by content
-     * rather than by reference identity.
-     */
     @Override
     public boolean equals(Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (!(o instanceof OndeEvent other)) {
-            return false;
-        }
+        if (this == o) return true;
+        if (!(o instanceof OndeEvent other)) return false;
         return hlc == other.hlc
                 && hash.equals(other.hash)
                 && parentHash.equals(other.parentHash)
