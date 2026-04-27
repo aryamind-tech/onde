@@ -23,6 +23,7 @@ import io.onde.proto.PullResponse;
 import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
 import io.onde.server.coordination.PrimarySelfCheck;
+import io.onde.server.read.PullHandler;
 import io.onde.server.replication.GracePeriodManager;
 import io.onde.server.replication.ReplicationStreamClient;
 import io.onde.server.replication.WriteUnavailableException;
@@ -48,9 +49,10 @@ import java.util.concurrent.TimeoutException;
  *
  * <h2>Pull</h2>
  *
- * <p>Linear scan from {@link EventHash#GENESIS} to find {@code from_hash}, then collect events up
- * to the smaller of {@code max_events} and {@code max_bytes}. Adequate for week-2 deliverables; the
- * read-cache and per-segment offset index land in T18 / future prompts.
+ * <p>Delegates to {@link PullHandler}, which walks closed segments through the {@link
+ * io.onde.server.read.ReadCache} (T19) and reads the active segment directly from its mmap. If no
+ * {@code PullHandler} is supplied (legacy two-arg constructor), falls back to a linear scan over
+ * {@link ProducerContext#events()}.
  *
  * <h2>Heartbeat</h2>
  *
@@ -68,12 +70,13 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
     private final GracePeriodManager gracePeriod;
     private final PrimarySelfCheck selfCheck;
     private final Duration replicationTimeout;
+    private final PullHandler pullHandler;
 
     /** Single-writer lock for {@code producer.writeEvent}. */
     private final Object writeLock = new Object();
 
     public OndeNodeServiceImpl(ProducerContext producer, HybridLogicalClock clock) {
-        this(producer, clock, null, null, null, DEFAULT_REPLICATION_TIMEOUT);
+        this(producer, clock, null, null, null, DEFAULT_REPLICATION_TIMEOUT, null);
     }
 
     /**
@@ -96,13 +99,15 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
             ReplicationStreamClient replication,
             GracePeriodManager gracePeriod,
             PrimarySelfCheck selfCheck,
-            Duration replicationTimeout) {
+            Duration replicationTimeout,
+            PullHandler pullHandler) {
         this.producer = Objects.requireNonNull(producer, "producer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.replication = replication;
         this.gracePeriod = gracePeriod;
         this.selfCheck = selfCheck;
         this.replicationTimeout = Objects.requireNonNull(replicationTimeout, "replicationTimeout");
+        this.pullHandler = pullHandler;
     }
 
     @Override
@@ -200,46 +205,9 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
     @Override
     public void pull(PullRequest request, StreamObserver<PullResponse> response) {
         try {
-            ByteString fromHashBs = request.getFromHash();
-            EventHash fromHash =
-                    fromHashBs.isEmpty()
-                            ? EventHash.GENESIS
-                            : new EventHash(fromHashBs.toByteArray());
-            int maxEvents = request.getMaxEvents() <= 0 ? 1000 : request.getMaxEvents();
-            int maxBytes = request.getMaxBytes() <= 0 ? 1 << 20 : request.getMaxBytes();
-
-            PullResponse.Builder builder = PullResponse.newBuilder();
-            int collected = 0;
-            int byteBudget = 0;
-            EventHash lastHash = fromHash;
-            // Collect events strictly AFTER fromHash. We start emitting once we have walked
-            // past fromHash (or immediately if fromHash == GENESIS).
-            boolean inRange = fromHash.equals(EventHash.GENESIS);
-            for (Iterator<OndeEvent> it = producer.events(); it.hasNext(); ) {
-                OndeEvent e = it.next();
-                if (!inRange) {
-                    // Walk forward; emission starts at the event whose parent IS fromHash.
-                    if (e.parentHash().equals(fromHash)) {
-                        inRange = true;
-                    } else {
-                        continue;
-                    }
-                }
-                OndeEventProto proto = toProto(e);
-                int size = proto.getSerializedSize();
-                if (collected > 0 && byteBudget + size > maxBytes) {
-                    break;
-                }
-                builder.addEvents(proto);
-                byteBudget += size;
-                collected++;
-                lastHash = e.hash();
-                if (collected >= maxEvents) {
-                    break;
-                }
-            }
-            builder.setNextHash(ByteString.copyFrom(lastHash.toByteArray()));
-            response.onNext(builder.build());
+            PullResponse out =
+                    pullHandler != null ? pullHandler.handle(request) : fallbackPull(request);
+            response.onNext(out);
             response.onCompleted();
         } catch (Throwable t) {
             response.onError(
@@ -248,6 +216,48 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
                             .withCause(t)
                             .asRuntimeException());
         }
+    }
+
+    /**
+     * Linear scan over the full chain. Used when no {@link PullHandler} (and therefore no read
+     * cache) has been wired — typically the simpler {@link #OndeNodeServiceImpl(ProducerContext,
+     * HybridLogicalClock)} two-arg constructor that tests still rely on.
+     */
+    private PullResponse fallbackPull(PullRequest request) {
+        ByteString fromHashBs = request.getFromHash();
+        EventHash fromHash =
+                fromHashBs.isEmpty() ? EventHash.GENESIS : new EventHash(fromHashBs.toByteArray());
+        int maxEvents = request.getMaxEvents() <= 0 ? 1000 : request.getMaxEvents();
+        int maxBytes = request.getMaxBytes() <= 0 ? 1 << 20 : request.getMaxBytes();
+        PullResponse.Builder builder = PullResponse.newBuilder();
+        int collected = 0;
+        int byteBudget = 0;
+        EventHash lastHash = fromHash;
+        boolean inRange = fromHash.equals(EventHash.GENESIS);
+        for (Iterator<OndeEvent> it = producer.events(); it.hasNext(); ) {
+            OndeEvent e = it.next();
+            if (!inRange) {
+                if (e.parentHash().equals(fromHash)) {
+                    inRange = true;
+                } else {
+                    continue;
+                }
+            }
+            OndeEventProto proto = toProto(e);
+            int size = proto.getSerializedSize();
+            if (collected > 0 && byteBudget + size > maxBytes) {
+                break;
+            }
+            builder.addEvents(proto);
+            byteBudget += size;
+            collected++;
+            lastHash = e.hash();
+            if (collected >= maxEvents) {
+                break;
+            }
+        }
+        builder.setNextHash(ByteString.copyFrom(lastHash.toByteArray()));
+        return builder.build();
     }
 
     @Override

@@ -9,6 +9,8 @@ import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.onde.core.producer.ProducerContext;
 import io.onde.core.time.HybridLogicalClock;
 import io.onde.server.coordination.PrimarySelfCheck;
+import io.onde.server.read.PullHandler;
+import io.onde.server.read.ReadCache;
 import io.onde.server.replication.GracePeriodManager;
 import io.onde.server.replication.ReplicationStreamClient;
 import java.io.IOException;
@@ -49,6 +51,7 @@ public final class OndeNodeServer implements AutoCloseable {
     private final ProducerContext producer;
     private final HybridLogicalClock clock;
     private final GracePeriodManager gracePeriod;
+    private final ReadCache readCache;
     private final ExecutorService handlerExecutor;
     private final Server grpcServer;
     private volatile boolean closed;
@@ -58,12 +61,14 @@ public final class OndeNodeServer implements AutoCloseable {
             ProducerContext producer,
             HybridLogicalClock clock,
             GracePeriodManager gracePeriod,
+            ReadCache readCache,
             ExecutorService handlerExecutor,
             Server grpcServer) {
         this.config = config;
         this.producer = producer;
         this.clock = clock;
         this.gracePeriod = gracePeriod;
+        this.readCache = readCache;
         this.handlerExecutor = handlerExecutor;
         this.grpcServer = grpcServer;
     }
@@ -146,6 +151,12 @@ public final class OndeNodeServer implements AutoCloseable {
                 throw e;
             }
         }
+        // Per-node read cache for closed segments — T19. Default 2 GiB. Open segments are
+        // never cached; PullHandler reads them from the live mmap each time.
+        ReadCache readCache =
+                ReadCache.create(
+                        producer.segments(), producer.cas(), config.producerId(), config.shardId());
+        PullHandler pullHandler = new PullHandler(producer, readCache);
         OndeNodeServiceImpl service =
                 new OndeNodeServiceImpl(
                         producer,
@@ -153,7 +164,8 @@ public final class OndeNodeServer implements AutoCloseable {
                         replication,
                         gracePeriod,
                         selfCheck,
-                        OndeNodeServiceImpl.DEFAULT_REPLICATION_TIMEOUT);
+                        OndeNodeServiceImpl.DEFAULT_REPLICATION_TIMEOUT,
+                        pullHandler);
 
         // One virtual thread per request — scales to thousands of concurrent calls without a
         // platform-thread cap. Blocking inside a handler (e.g. on the producer write lock or
@@ -185,12 +197,17 @@ public final class OndeNodeServer implements AutoCloseable {
             throw e;
         }
         return new OndeNodeServer(
-                config, producer, clock, gracePeriod, handlerExecutor, grpcServer);
+                config, producer, clock, gracePeriod, readCache, handlerExecutor, grpcServer);
     }
 
     /** The grace-period manager wired into this server, or {@code null}. */
     public GracePeriodManager gracePeriod() {
         return gracePeriod;
+    }
+
+    /** The read cache backing this server's pull handler. */
+    public ReadCache readCache() {
+        return readCache;
     }
 
     /** Bound port, useful when {@code port=0} was passed (auto-assign during tests). */
@@ -253,6 +270,16 @@ public final class OndeNodeServer implements AutoCloseable {
             } catch (RuntimeException e) {
                 if (firstFailure == null) {
                     firstFailure = new IOException("GracePeriodManager close failed", e);
+                }
+            }
+        }
+        // Drop the read cache BEFORE the producer — its loader holds the SegmentManager.
+        if (readCache != null) {
+            try {
+                readCache.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("ReadCache close failed", e);
                 }
             }
         }

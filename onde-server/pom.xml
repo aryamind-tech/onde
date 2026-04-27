@@ -77,6 +77,13 @@
             <artifactId>jetcd-core</artifactId>
         </dependency>
 
+        <!-- Caffeine: read cache for closed segments (T19 Read Cache). Weight-bounded
+             so we can cap memory at the configured byte budget (default 2 GiB). -->
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>

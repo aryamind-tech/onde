@@ -21,6 +21,7 @@ import io.onde.proto.PullRequest;
 import io.onde.proto.PullResponse;
 import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
+import io.onde.server.read.PullHandler;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -50,14 +51,24 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
     private final ProducerContext follower;
     private final HybridLogicalClock clock;
     private final String nodeId;
+    private final PullHandler pullHandler;
     private final AtomicBoolean promoted = new AtomicBoolean(false);
     private final Object writeLock = new Object();
 
     public BackupNodeServiceImpl(
             ProducerContext follower, HybridLogicalClock clock, String nodeId) {
+        this(follower, clock, nodeId, null);
+    }
+
+    public BackupNodeServiceImpl(
+            ProducerContext follower,
+            HybridLogicalClock clock,
+            String nodeId,
+            PullHandler pullHandler) {
         this.follower = Objects.requireNonNull(follower, "follower");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId");
+        this.pullHandler = pullHandler;
     }
 
     /**
@@ -125,46 +136,12 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
                             .asRuntimeException());
             return;
         }
-        // After promotion, delegate to the standard pull walk — same logic as the primary's
-        // service. Re-implemented here rather than shared because the two service classes are
-        // intentionally distinct types (T6 §11.1 promotion handover).
+        // After promotion, route reads through the same PullHandler the primary uses — same
+        // walk semantics, same closed-segment read cache (T19).
         try {
-            com.google.protobuf.ByteString fromHashBs = request.getFromHash();
-            io.onde.core.event.EventHash fromHash =
-                    fromHashBs.isEmpty()
-                            ? io.onde.core.event.EventHash.GENESIS
-                            : new io.onde.core.event.EventHash(fromHashBs.toByteArray());
-            int maxEvents = request.getMaxEvents() <= 0 ? 1000 : request.getMaxEvents();
-            int maxBytes = request.getMaxBytes() <= 0 ? 1 << 20 : request.getMaxBytes();
-            PullResponse.Builder builder = PullResponse.newBuilder();
-            int collected = 0;
-            int byteBudget = 0;
-            io.onde.core.event.EventHash lastHash = fromHash;
-            boolean inRange = fromHash.equals(io.onde.core.event.EventHash.GENESIS);
-            for (java.util.Iterator<OndeEvent> it = follower.events(); it.hasNext(); ) {
-                OndeEvent e = it.next();
-                if (!inRange) {
-                    if (e.parentHash().equals(fromHash)) {
-                        inRange = true;
-                    } else {
-                        continue;
-                    }
-                }
-                io.onde.proto.OndeEventProto proto = OndeNodeServiceImpl.toProto(e);
-                int size = proto.getSerializedSize();
-                if (collected > 0 && byteBudget + size > maxBytes) {
-                    break;
-                }
-                builder.addEvents(proto);
-                byteBudget += size;
-                collected++;
-                lastHash = e.hash();
-                if (collected >= maxEvents) {
-                    break;
-                }
-            }
-            builder.setNextHash(ByteString.copyFrom(lastHash.toByteArray()));
-            response.onNext(builder.build());
+            PullResponse out =
+                    pullHandler != null ? pullHandler.handle(request) : fallbackPull(request);
+            response.onNext(out);
             response.onCompleted();
         } catch (Throwable t) {
             response.onError(
@@ -173,6 +150,45 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
                             .withCause(t)
                             .asRuntimeException());
         }
+    }
+
+    private PullResponse fallbackPull(PullRequest request) {
+        com.google.protobuf.ByteString fromHashBs = request.getFromHash();
+        io.onde.core.event.EventHash fromHash =
+                fromHashBs.isEmpty()
+                        ? io.onde.core.event.EventHash.GENESIS
+                        : new io.onde.core.event.EventHash(fromHashBs.toByteArray());
+        int maxEvents = request.getMaxEvents() <= 0 ? 1000 : request.getMaxEvents();
+        int maxBytes = request.getMaxBytes() <= 0 ? 1 << 20 : request.getMaxBytes();
+        PullResponse.Builder builder = PullResponse.newBuilder();
+        int collected = 0;
+        int byteBudget = 0;
+        io.onde.core.event.EventHash lastHash = fromHash;
+        boolean inRange = fromHash.equals(io.onde.core.event.EventHash.GENESIS);
+        for (java.util.Iterator<OndeEvent> it = follower.events(); it.hasNext(); ) {
+            OndeEvent e = it.next();
+            if (!inRange) {
+                if (e.parentHash().equals(fromHash)) {
+                    inRange = true;
+                } else {
+                    continue;
+                }
+            }
+            io.onde.proto.OndeEventProto proto = OndeNodeServiceImpl.toProto(e);
+            int size = proto.getSerializedSize();
+            if (collected > 0 && byteBudget + size > maxBytes) {
+                break;
+            }
+            builder.addEvents(proto);
+            byteBudget += size;
+            collected++;
+            lastHash = e.hash();
+            if (collected >= maxEvents) {
+                break;
+            }
+        }
+        builder.setNextHash(ByteString.copyFrom(lastHash.toByteArray()));
+        return builder.build();
     }
 
     @Override

@@ -225,6 +225,24 @@ public final class SegmentManager implements AutoCloseable {
         return List.copyOf(out);
     }
 
+    /**
+     * Ascending list of closed (immutable) segment ids. Excludes the currently-active segment.
+     * Stable ordering: order matches chronological append order because closed segments arrive in
+     * increasing-id order during {@link #rotate()}.
+     */
+    public List<Long> closedSegmentIds() {
+        return List.copyOf(closedSegments.keySet());
+    }
+
+    /**
+     * Filesystem path for the segment with id {@code segmentId}. Exposed so the read cache can pull
+     * bytes from closed segments without going through {@link OndeSegment} (which would mmap them
+     * again).
+     */
+    public Path segmentFile(long segmentId) {
+        return fileFor(dataDir, producerId, shardId, segmentId);
+    }
+
     @Override
     public void close() throws IOException {
         if (closed) {

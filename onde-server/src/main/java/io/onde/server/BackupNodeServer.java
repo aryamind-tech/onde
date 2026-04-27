@@ -8,6 +8,8 @@ import io.grpc.Server;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.onde.core.producer.ProducerContext;
 import io.onde.core.time.HybridLogicalClock;
+import io.onde.server.read.PullHandler;
+import io.onde.server.read.ReadCache;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.Objects;
@@ -35,6 +37,7 @@ public final class BackupNodeServer implements AutoCloseable {
     private final ProducerContext follower;
     private final HybridLogicalClock clock;
     private final BackupNodeServiceImpl service;
+    private final ReadCache readCache;
     private final ExecutorService handlerExecutor;
     private final Server grpcServer;
     private volatile boolean closed;
@@ -44,12 +47,14 @@ public final class BackupNodeServer implements AutoCloseable {
             ProducerContext follower,
             HybridLogicalClock clock,
             BackupNodeServiceImpl service,
+            ReadCache readCache,
             ExecutorService handlerExecutor,
             Server grpcServer) {
         this.config = config;
         this.follower = follower;
         this.clock = clock;
         this.service = service;
+        this.readCache = readCache;
         this.handlerExecutor = handlerExecutor;
         this.grpcServer = grpcServer;
     }
@@ -83,7 +88,15 @@ public final class BackupNodeServer implements AutoCloseable {
                         config.keyPair());
 
         HybridLogicalClock clock = new HybridLogicalClock();
-        BackupNodeServiceImpl service = new BackupNodeServiceImpl(follower, clock, config.nodeId());
+        // Reads served by the backup (post-promotion) go through the same read cache as the
+        // primary's. Built up-front so the moment promote() flips the role flag, pulls are
+        // already cache-warmable.
+        ReadCache readCache =
+                ReadCache.create(
+                        follower.segments(), follower.cas(), config.producerId(), config.shardId());
+        PullHandler pullHandler = new PullHandler(follower, readCache);
+        BackupNodeServiceImpl service =
+                new BackupNodeServiceImpl(follower, clock, config.nodeId(), pullHandler);
         ExecutorService handlerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
         Server grpcServer;
@@ -103,7 +116,13 @@ public final class BackupNodeServer implements AutoCloseable {
             }
             throw e;
         }
-        return new BackupNodeServer(config, follower, clock, service, handlerExecutor, grpcServer);
+        return new BackupNodeServer(
+                config, follower, clock, service, readCache, handlerExecutor, grpcServer);
+    }
+
+    /** The read cache backing this backup's pull handler (used post-promotion). */
+    public ReadCache readCache() {
+        return readCache;
     }
 
     public int port() {
@@ -146,10 +165,21 @@ public final class BackupNodeServer implements AutoCloseable {
         if (!handlerExecutor.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
             handlerExecutor.shutdownNow();
         }
+        if (readCache != null) {
+            try {
+                readCache.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("ReadCache close failed", e);
+                }
+            }
+        }
         try {
             follower.close();
         } catch (IOException e) {
-            firstFailure = e;
+            if (firstFailure == null) {
+                firstFailure = e;
+            }
         }
         if (firstFailure != null) {
             throw firstFailure;
