@@ -25,6 +25,7 @@ import io.onde.proto.ReplicateRequest;
 import io.onde.server.coordination.PrimarySelfCheck;
 import io.onde.server.read.PullHandler;
 import io.onde.server.replication.GracePeriodManager;
+import io.onde.server.replication.MultiBackupReplicationManager;
 import io.onde.server.replication.ReplicationStreamClient;
 import io.onde.server.replication.WriteUnavailableException;
 import java.time.Duration;
@@ -68,6 +69,7 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
     private final HybridLogicalClock clock;
     private final ReplicationStreamClient replication;
     private final GracePeriodManager gracePeriod;
+    private final MultiBackupReplicationManager multiBackup;
     private final PrimarySelfCheck selfCheck;
     private final Duration replicationTimeout;
     private final PullHandler pullHandler;
@@ -101,10 +103,37 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
             PrimarySelfCheck selfCheck,
             Duration replicationTimeout,
             PullHandler pullHandler) {
+        this(
+                producer,
+                clock,
+                replication,
+                gracePeriod,
+                null,
+                selfCheck,
+                replicationTimeout,
+                pullHandler);
+    }
+
+    /**
+     * Three-node cluster constructor — accepts a {@link MultiBackupReplicationManager} for the
+     * fan-out path (prompt 02.07). When {@code multiBackup} is non-null it takes precedence over
+     * {@code gracePeriod} and {@code replication}; pass {@code null} for the older single-backup
+     * wirings.
+     */
+    public OndeNodeServiceImpl(
+            ProducerContext producer,
+            HybridLogicalClock clock,
+            ReplicationStreamClient replication,
+            GracePeriodManager gracePeriod,
+            MultiBackupReplicationManager multiBackup,
+            PrimarySelfCheck selfCheck,
+            Duration replicationTimeout,
+            PullHandler pullHandler) {
         this.producer = Objects.requireNonNull(producer, "producer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.replication = replication;
         this.gracePeriod = gracePeriod;
+        this.multiBackup = multiBackup;
         this.selfCheck = selfCheck;
         this.replicationTimeout = Objects.requireNonNull(replicationTimeout, "replicationTimeout");
         this.pullHandler = pullHandler;
@@ -141,7 +170,20 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
             }
 
             AppendResponse.Durability durability;
-            if (gracePeriod != null && result instanceof WriteResult.Written written) {
+            if (multiBackup != null && result instanceof WriteResult.Written written) {
+                // Three-node fan-out path (prompt 02.07). REGIONAL only when ALL backups
+                // ack — invariant I-3N-1, never one-of-N quorum.
+                try {
+                    durability = multiBackup.replicateToAll(written.event());
+                } catch (WriteUnavailableException e) {
+                    response.onError(
+                            Status.UNAVAILABLE
+                                    .withDescription(e.getMessage())
+                                    .withCause(e)
+                                    .asRuntimeException());
+                    return;
+                }
+            } else if (gracePeriod != null && result instanceof WriteResult.Written written) {
                 // Full T6 §11.1 path: HEALTHY → REGIONAL, DEGRADED → DEGRADED + queue,
                 // WRITE_BLOCKED → throw WriteUnavailableException.
                 try {

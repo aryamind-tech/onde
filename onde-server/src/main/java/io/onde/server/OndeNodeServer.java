@@ -12,6 +12,7 @@ import io.onde.server.coordination.PrimarySelfCheck;
 import io.onde.server.read.PullHandler;
 import io.onde.server.read.ReadCache;
 import io.onde.server.replication.GracePeriodManager;
+import io.onde.server.replication.MultiBackupReplicationManager;
 import io.onde.server.replication.ReplicationStreamClient;
 import java.io.IOException;
 import java.time.Duration;
@@ -51,6 +52,7 @@ public final class OndeNodeServer implements AutoCloseable {
     private final ProducerContext producer;
     private final HybridLogicalClock clock;
     private final GracePeriodManager gracePeriod;
+    private final MultiBackupReplicationManager multiBackup;
     private final ReadCache readCache;
     private final ExecutorService handlerExecutor;
     private final Server grpcServer;
@@ -61,6 +63,7 @@ public final class OndeNodeServer implements AutoCloseable {
             ProducerContext producer,
             HybridLogicalClock clock,
             GracePeriodManager gracePeriod,
+            MultiBackupReplicationManager multiBackup,
             ReadCache readCache,
             ExecutorService handlerExecutor,
             Server grpcServer) {
@@ -68,6 +71,7 @@ public final class OndeNodeServer implements AutoCloseable {
         this.producer = producer;
         this.clock = clock;
         this.gracePeriod = gracePeriod;
+        this.multiBackup = multiBackup;
         this.readCache = readCache;
         this.handlerExecutor = handlerExecutor;
         this.grpcServer = grpcServer;
@@ -78,7 +82,7 @@ public final class OndeNodeServer implements AutoCloseable {
      * {@link ProducerContext} it opened — closing the server closes the producer.
      */
     public static OndeNodeServer start(OndeNodeServerConfig config) throws IOException {
-        return start(config, null, null, null);
+        return start(config, null, null, null, null);
     }
 
     /**
@@ -88,7 +92,7 @@ public final class OndeNodeServer implements AutoCloseable {
      */
     public static OndeNodeServer start(
             OndeNodeServerConfig config, ReplicationStreamClient replication) throws IOException {
-        return start(config, replication, null, null);
+        return start(config, replication, null, null, null);
     }
 
     /**
@@ -101,7 +105,8 @@ public final class OndeNodeServer implements AutoCloseable {
             OndeNodeServerConfig config,
             Function<ProducerContext, GracePeriodManager> managerFactory)
             throws IOException {
-        return start(config, null, Objects.requireNonNull(managerFactory, "managerFactory"), null);
+        return start(
+                config, null, Objects.requireNonNull(managerFactory, "managerFactory"), null, null);
     }
 
     /**
@@ -113,13 +118,45 @@ public final class OndeNodeServer implements AutoCloseable {
             ReplicationStreamClient replication,
             PrimarySelfCheck selfCheck)
             throws IOException {
-        return start(config, replication, null, Objects.requireNonNull(selfCheck, "selfCheck"));
+        return start(config, replication, null, null, selfCheck);
+    }
+
+    /**
+     * Start a primary backed by a {@link MultiBackupReplicationManager} — the prompt-02.07
+     * three-active-node wiring. The factory is invoked once with the just-opened {@link
+     * ProducerContext} so the manager can grab the producer's {@link io.onde.core.cas.CasStore} for
+     * per-backup degradation tracking. The MBRM is owned by the returned server (closed on
+     * shutdown).
+     */
+    public static OndeNodeServer startWithMultiBackup(
+            OndeNodeServerConfig config,
+            Function<ProducerContext, MultiBackupReplicationManager> managerFactory)
+            throws IOException {
+        return startWithMultiBackup(config, managerFactory, null);
+    }
+
+    /**
+     * Variant of {@link #startWithMultiBackup(OndeNodeServerConfig, Function)} that also wires the
+     * etcd fencing-token self-check.
+     */
+    public static OndeNodeServer startWithMultiBackup(
+            OndeNodeServerConfig config,
+            Function<ProducerContext, MultiBackupReplicationManager> managerFactory,
+            PrimarySelfCheck selfCheck)
+            throws IOException {
+        return start(
+                config,
+                null,
+                null,
+                Objects.requireNonNull(managerFactory, "managerFactory"),
+                selfCheck);
     }
 
     private static OndeNodeServer start(
             OndeNodeServerConfig config,
             ReplicationStreamClient replication,
-            Function<ProducerContext, GracePeriodManager> managerFactory,
+            Function<ProducerContext, GracePeriodManager> gpmFactory,
+            Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
             PrimarySelfCheck selfCheck)
             throws IOException {
         Objects.requireNonNull(config, "config");
@@ -139,10 +176,30 @@ public final class OndeNodeServer implements AutoCloseable {
 
         HybridLogicalClock clock = new HybridLogicalClock();
         GracePeriodManager gracePeriod = null;
-        if (managerFactory != null) {
+        if (gpmFactory != null) {
             try {
-                gracePeriod = managerFactory.apply(producer);
+                gracePeriod = gpmFactory.apply(producer);
             } catch (RuntimeException e) {
+                try {
+                    producer.close();
+                } catch (IOException closeFail) {
+                    e.addSuppressed(closeFail);
+                }
+                throw e;
+            }
+        }
+        MultiBackupReplicationManager multiBackup = null;
+        if (mbrmFactory != null) {
+            try {
+                multiBackup = mbrmFactory.apply(producer);
+            } catch (RuntimeException e) {
+                if (gracePeriod != null) {
+                    try {
+                        gracePeriod.close();
+                    } catch (RuntimeException ignored) {
+                        // best-effort during a failure-cleanup path
+                    }
+                }
                 try {
                     producer.close();
                 } catch (IOException closeFail) {
@@ -163,6 +220,7 @@ public final class OndeNodeServer implements AutoCloseable {
                         clock,
                         replication,
                         gracePeriod,
+                        multiBackup,
                         selfCheck,
                         OndeNodeServiceImpl.DEFAULT_REPLICATION_TIMEOUT,
                         pullHandler);
@@ -182,6 +240,13 @@ public final class OndeNodeServer implements AutoCloseable {
                             .start();
         } catch (IOException | RuntimeException e) {
             handlerExecutor.shutdownNow();
+            if (multiBackup != null) {
+                try {
+                    multiBackup.close();
+                } catch (RuntimeException closeFail) {
+                    e.addSuppressed(closeFail);
+                }
+            }
             if (gracePeriod != null) {
                 try {
                     gracePeriod.close();
@@ -197,7 +262,19 @@ public final class OndeNodeServer implements AutoCloseable {
             throw e;
         }
         return new OndeNodeServer(
-                config, producer, clock, gracePeriod, readCache, handlerExecutor, grpcServer);
+                config,
+                producer,
+                clock,
+                gracePeriod,
+                multiBackup,
+                readCache,
+                handlerExecutor,
+                grpcServer);
+    }
+
+    /** The multi-backup replication manager wired into this server, or {@code null}. */
+    public MultiBackupReplicationManager multiBackup() {
+        return multiBackup;
     }
 
     /** The grace-period manager wired into this server, or {@code null}. */
@@ -262,6 +339,18 @@ public final class OndeNodeServer implements AutoCloseable {
             handlerExecutor.shutdownNow();
         }
 
+        // Stop the multi-backup manager (if wired) BEFORE the producer — same rationale as
+        // the single-backup grace period manager: in-flight per-backup recovery should see a
+        // stable producer state.
+        if (multiBackup != null) {
+            try {
+                multiBackup.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("MultiBackupReplicationManager close failed", e);
+                }
+            }
+        }
         // Stop the grace-period manager BEFORE closing the producer, so any in-flight
         // recovery sees a stable producer state.
         if (gracePeriod != null) {

@@ -95,6 +95,15 @@ public final class GracePeriodManager implements AutoCloseable {
     private final Clock clock;
     private final ScheduledExecutorService scheduler;
 
+    /**
+     * Optional hook fired exactly once when the grace-period timer trips this manager into {@link
+     * State#WRITE_BLOCKED}. Wired by the multi-backup cluster code (prompt 02.07b) so a
+     * permanent-failure transition can attempt {@link
+     * io.onde.server.coordination.ActiveSetManager#removeBackupFromActiveSet} before the
+     * cluster-wide ack semantics are forced into refusal.
+     */
+    private final Runnable onGracePeriodExpired;
+
     private final Object lock = new Object();
     private volatile State state = State.HEALTHY;
     private volatile String currentWindowId;
@@ -120,7 +129,8 @@ public final class GracePeriodManager implements AutoCloseable {
             Duration phiPollInterval,
             double phiThreshold,
             Clock clock,
-            ScheduledExecutorService scheduler) {
+            ScheduledExecutorService scheduler,
+            Runnable onGracePeriodExpired) {
         this.cas = cas;
         this.detector = detector;
         this.replicationFactory = replicationFactory;
@@ -131,6 +141,7 @@ public final class GracePeriodManager implements AutoCloseable {
         this.phiThreshold = phiThreshold;
         this.clock = clock;
         this.scheduler = scheduler;
+        this.onGracePeriodExpired = onGracePeriodExpired;
         // Schedule the phi poller. Without this, slow backup failures (backup alive enough to
         // ack the occasional heartbeat but late enough that phi rises past threshold) would
         // never trigger a state transition — only outright replication failures would.
@@ -299,9 +310,18 @@ public final class GracePeriodManager implements AutoCloseable {
     }
 
     private void transitionToWriteBlocked() {
+        boolean transitioned = false;
         synchronized (lock) {
             if (state == State.DEGRADED) {
                 state = State.WRITE_BLOCKED;
+                transitioned = true;
+            }
+        }
+        if (transitioned && onGracePeriodExpired != null) {
+            try {
+                onGracePeriodExpired.run();
+            } catch (RuntimeException ignored) {
+                // best-effort — caller's hook errors must not crash the scheduler
             }
         }
     }
@@ -452,6 +472,7 @@ public final class GracePeriodManager implements AutoCloseable {
         private double phiThreshold = PhiAccrualDetector.DEFAULT_THRESHOLD;
         private Clock clock = Clock.systemUTC();
         private ScheduledExecutorService scheduler;
+        private Runnable onGracePeriodExpired;
 
         public Builder cas(CasStore cas) {
             this.cas = cas;
@@ -509,6 +530,16 @@ public final class GracePeriodManager implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Hook fired exactly once when the grace-period timer trips this manager into {@link
+         * State#WRITE_BLOCKED}. Used by the multi-backup cluster wiring (prompt 02.07b) to attempt
+         * active-set reconfiguration before the cluster surfaces WRITE_BLOCKED.
+         */
+        public Builder onGracePeriodExpired(Runnable callback) {
+            this.onGracePeriodExpired = callback;
+            return this;
+        }
+
         public GracePeriodManager build() {
             Objects.requireNonNull(cas, "cas");
             Objects.requireNonNull(detector, "detector");
@@ -531,7 +562,8 @@ public final class GracePeriodManager implements AutoCloseable {
                     phiPollInterval,
                     phiThreshold,
                     clock,
-                    sched);
+                    sched,
+                    onGracePeriodExpired);
         }
     }
 

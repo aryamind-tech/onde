@@ -5,6 +5,7 @@
 package io.onde.core.cas;
 
 import com.google.protobuf.InvalidProtocolBufferException;
+import io.onde.core.cas.proto.ActiveSetMetadata;
 import io.onde.core.cas.proto.DegradationMetadata;
 import io.onde.core.cas.proto.SegmentMetadata;
 import io.onde.core.event.EventHash;
@@ -63,6 +64,7 @@ public final class CasStore implements AutoCloseable {
     private static final String CF_DEDUP = "cf_dedup";
     private static final String CF_SEGMENTS = "cf_segments";
     private static final String CF_DEGRADATION = "cf_degradation";
+    private static final String CF_ACTIVE_SET_META = "cf_active_set_meta";
 
     private final OptimisticTransactionDB db;
     private final ColumnFamilyHandle defaultCf;
@@ -70,6 +72,7 @@ public final class CasStore implements AutoCloseable {
     private final ColumnFamilyHandle dedupCf;
     private final ColumnFamilyHandle segmentsCf;
     private final ColumnFamilyHandle degradationCf;
+    private final ColumnFamilyHandle activeSetMetaCf;
     private final DBOptions dbOptions;
     private final ColumnFamilyOptions cfOptions;
     private final WriteOptions writeOptions;
@@ -100,7 +103,9 @@ public final class CasStore implements AutoCloseable {
                         new ColumnFamilyDescriptor(
                                 CF_SEGMENTS.getBytes(StandardCharsets.UTF_8), cfOptions),
                         new ColumnFamilyDescriptor(
-                                CF_DEGRADATION.getBytes(StandardCharsets.UTF_8), cfOptions));
+                                CF_DEGRADATION.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_ACTIVE_SET_META.getBytes(StandardCharsets.UTF_8), cfOptions));
         List<ColumnFamilyHandle> handles = new ArrayList<>(descriptors.size());
 
         OptimisticTransactionDB opened;
@@ -120,6 +125,7 @@ public final class CasStore implements AutoCloseable {
         this.dedupCf = handles.get(2);
         this.segmentsCf = handles.get(3);
         this.degradationCf = handles.get(4);
+        this.activeSetMetaCf = handles.get(5);
         this.writeOptions = new WriteOptions();
         this.readOptions = new ReadOptions();
     }
@@ -424,6 +430,45 @@ public final class CasStore implements AutoCloseable {
         return out;
     }
 
+    // ----- cf_active_set_meta — per-event active-set metadata (prompt 02.07b, I-AS-4) -----
+
+    /**
+     * Persist (or overwrite) the active-set {@code metadata} that was in force when {@code
+     * eventHash} was acked. Idempotent — the metadata is operational provenance, not part of the
+     * event's identity, and the canonical hash preimage intentionally does not include it.
+     */
+    public void putActiveSetMetadata(EventHash eventHash, ActiveSetMetadata metadata) {
+        ensureOpen();
+        Objects.requireNonNull(eventHash, "eventHash");
+        Objects.requireNonNull(metadata, "metadata");
+        try {
+            db.put(activeSetMetaCf, writeOptions, eventHash.toByteArray(), metadata.toByteArray());
+        } catch (RocksDBException e) {
+            throw new CasStoreException("putActiveSetMetadata failed for " + eventHash.toHex(), e);
+        }
+    }
+
+    /**
+     * @return the active-set metadata recorded at write time, or {@link Optional#empty()} if the
+     *     event predates the multi-backup wiring or was written without an active set (single-node
+     *     / legacy path)
+     */
+    public Optional<ActiveSetMetadata> getActiveSetMetadata(EventHash eventHash) {
+        ensureOpen();
+        Objects.requireNonNull(eventHash, "eventHash");
+        try {
+            byte[] value = db.get(activeSetMetaCf, eventHash.toByteArray());
+            if (value == null) {
+                return Optional.empty();
+            }
+            return Optional.of(ActiveSetMetadata.parseFrom(value));
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getActiveSetMetadata failed", e);
+        } catch (InvalidProtocolBufferException e) {
+            throw new CasStoreException("Corrupt active-set metadata", e);
+        }
+    }
+
     /**
      * Force the WAL to disk. Establishes a durability barrier — every successful write that
      * completed before this call survives JVM crash (and OS crash, modulo the disk's own write
@@ -450,6 +495,7 @@ public final class CasStore implements AutoCloseable {
         }
         // Close in reverse construction order so handles are released
         // before the database backing them.
+        closeQuietly(activeSetMetaCf);
         closeQuietly(degradationCf);
         closeQuietly(segmentsCf);
         closeQuietly(dedupCf);

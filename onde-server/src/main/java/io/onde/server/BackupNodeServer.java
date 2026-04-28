@@ -24,9 +24,13 @@ import java.util.concurrent.TimeUnit;
  * on {@link #port()}.
  *
  * <p>Mirrors {@link OndeNodeServer}'s lifecycle: virtual-thread executor, graceful shutdown within
- * the configured timeout, AutoCloseable. The split into two server classes is deliberate —
- * promotion (backup → primary) lands in a later prompt and the role transition is easier to reason
- * about with two distinct types than with a runtime {@code Mode} flag.
+ * the configured timeout, AutoCloseable. The split into two server classes is deliberate — the role
+ * transition is easier to reason about with two distinct types than with a runtime {@code Mode}
+ * flag. After {@link #promote()} (driven by {@link io.onde.server.coordination.BackupPromoter} on
+ * CAS win), the service flips its append/pull paths into primary-mode and, if a {@link
+ * io.onde.server.replication.MultiBackupReplicationManager} has been attached via {@link
+ * #attachMultiBackup}, fans subsequent writes out to the remaining backups (T6 §11.1, prompt
+ * 02.07).
  */
 public final class BackupNodeServer implements AutoCloseable {
 
@@ -67,6 +71,22 @@ public final class BackupNodeServer implements AutoCloseable {
     /** Whether this backup has been promoted to primary. */
     public boolean isPromoted() {
         return service.isPromoted();
+    }
+
+    /**
+     * Attach a {@link io.onde.server.replication.MultiBackupReplicationManager} that takes effect
+     * once this node has been {@link #promote() promoted}. Wired by the cluster-aware promotion
+     * callback so the just-promoted primary can fan-out subsequent writes to the remaining backups
+     * (T6 §11.1, prompt 02.07).
+     */
+    public io.onde.server.replication.MultiBackupReplicationManager attachMultiBackup(
+            io.onde.server.replication.MultiBackupReplicationManager mbrm) {
+        return service.attachMultiBackup(mbrm);
+    }
+
+    /** The multi-backup replication manager currently attached, or {@code null}. */
+    public io.onde.server.replication.MultiBackupReplicationManager multiBackup() {
+        return service.multiBackup();
     }
 
     public static BackupNodeServer start(OndeNodeServerConfig config) throws IOException {

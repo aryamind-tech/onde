@@ -22,8 +22,11 @@ import io.onde.proto.PullResponse;
 import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
 import io.onde.server.read.PullHandler;
+import io.onde.server.replication.MultiBackupReplicationManager;
+import io.onde.server.replication.WriteUnavailableException;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Backup-side gRPC service. Implements only {@code replicate} and {@code heartbeat}; rejects
@@ -53,6 +56,15 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
     private final String nodeId;
     private final PullHandler pullHandler;
     private final AtomicBoolean promoted = new AtomicBoolean(false);
+
+    /**
+     * Multi-backup replication manager attached post-promotion (prompt 02.07). When non-null and
+     * the node has been {@link #promote() promoted}, every successful local write is fanned out to
+     * the remaining backups before the ack is returned.
+     */
+    private final AtomicReference<MultiBackupReplicationManager> postPromotionMultiBackup =
+            new AtomicReference<>();
+
     private final Object writeLock = new Object();
 
     public BackupNodeServiceImpl(
@@ -87,6 +99,22 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
         return promoted.get();
     }
 
+    /**
+     * Attach a multi-backup replication manager that takes effect once this node has been {@link
+     * #promote() promoted}. Wired by the cluster-aware promotion callback so that the just-promoted
+     * primary can fan-out subsequent writes to the remaining backups (T6 §11.1, prompt 02.07).
+     * Returns the previously-attached manager (or {@code null}) so the caller can close it on
+     * replacement.
+     */
+    public MultiBackupReplicationManager attachMultiBackup(MultiBackupReplicationManager mbrm) {
+        return postPromotionMultiBackup.getAndSet(mbrm);
+    }
+
+    /** The multi-backup replication manager currently attached, or {@code null}. */
+    public MultiBackupReplicationManager multiBackup() {
+        return postPromotionMultiBackup.get();
+    }
+
     @Override
     public void append(AppendRequest request, StreamObserver<AppendResponse> response) {
         if (!promoted.get()) {
@@ -97,9 +125,9 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
                             .asRuntimeException());
             return;
         }
-        // After promotion, write through the (formerly follower) producer. Replication is not
-        // wired to a new backup yet — that is a future prompt. Durability is reported as
-        // LOCAL until cross-region replication targets are added.
+        // After promotion, write through the (formerly follower) producer. If a multi-backup
+        // manager has been attached (prompt 02.07), fan the event out to the remaining
+        // backups; otherwise the write is LOCAL.
         try {
             byte[] token =
                     request.getIdempotencyToken().isEmpty()
@@ -110,10 +138,24 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
             synchronized (writeLock) {
                 result = follower.writeEvent(payload, token);
             }
+            AppendResponse.Durability durability = AppendResponse.Durability.LOCAL;
+            MultiBackupReplicationManager mbrm = postPromotionMultiBackup.get();
+            if (mbrm != null && result instanceof WriteResult.Written written) {
+                try {
+                    durability = mbrm.replicateToAll(written.event());
+                } catch (WriteUnavailableException e) {
+                    response.onError(
+                            Status.UNAVAILABLE
+                                    .withDescription(e.getMessage())
+                                    .withCause(e)
+                                    .asRuntimeException());
+                    return;
+                }
+            }
             response.onNext(
                     AppendResponse.newBuilder()
                             .setEventHash(ByteString.copyFrom(result.eventHash().toByteArray()))
-                            .setDurability(AppendResponse.Durability.LOCAL)
+                            .setDurability(durability)
                             .setThrottleHint(AppendResponse.WriteThrottleHint.NONE)
                             .build());
             response.onCompleted();
