@@ -29,6 +29,7 @@
     <modules>
         <module>onde-core</module>
         <module>onde-server</module>
+        <module>onde-sdk-java</module>
         <module>onde-pulse</module>
         <module>onde-integration-tests</module>
     </modules>

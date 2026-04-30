@@ -242,7 +242,7 @@ public final class ProducerContext implements AutoCloseable {
      * SingleNodeProducerIntegrationTest.concurrentWritersBreakTheContract}.
      */
     public OndeEvent writeEvent(byte[] payload) throws IOException {
-        WriteResult result = writeEvent(payload, null);
+        WriteResult result = writeEvent(payload, null, List.of());
         // Without an idempotency token we cannot get a Deduplicated result.
         return ((WriteResult.Written) result).event();
     }
@@ -259,14 +259,31 @@ public final class ProducerContext implements AutoCloseable {
      * <p>Pass {@code null} for {@code idempotencyToken} to skip the dedup machinery entirely.
      */
     public WriteResult writeEvent(byte[] payload, byte[] idempotencyToken) throws IOException {
+        return writeEvent(payload, idempotencyToken, List.of());
+    }
+
+    /**
+     * Causal-write overload (prompt 03.01) — exposes {@code intendedAfter} so the producer can
+     * declare cross-producer causal dependencies that the consumer's {@code Ordering.CAUSAL} mode
+     * (T10 §7.3) honours via the reorder buffer (invariant I6). The list is folded into the
+     * canonical hash preimage, so causality is part of event identity — not a metadata side-band.
+     *
+     * <p>{@code intendedAfter} may be empty. Pass {@code null} for {@code idempotencyToken} to skip
+     * the dedup machinery; pass an empty list (or use the two-arg overload) when there is no
+     * declared predecessor relationship.
+     */
+    public WriteResult writeEvent(
+            byte[] payload, byte[] idempotencyToken, List<EventHash> intendedAfter)
+            throws IOException {
         Objects.requireNonNull(payload, "payload");
+        Objects.requireNonNull(intendedAfter, "intendedAfter");
         if (idempotencyToken != null) {
             Optional<EventHash> existing = cas.getDedupEntry(idempotencyToken);
             if (existing.isPresent()) {
                 return new WriteResult.Deduplicated(existing.get());
             }
         }
-        OndeEvent event = doWrite(payload);
+        OndeEvent event = doWrite(payload, intendedAfter);
         if (idempotencyToken != null) {
             // Best-effort put-if-absent. If a concurrent writer with the same token raced us
             // and won, the false return tells us — but we have already written the event and
@@ -352,7 +369,10 @@ public final class ProducerContext implements AutoCloseable {
         }
     }
 
-    private OndeEvent doWrite(byte[] payload) throws IOException {
+    private OndeEvent doWrite(byte[] payload, List<EventHash> intendedAfter) throws IOException {
+        // Snapshot the caller's list so a later mutation by the caller cannot retroactively
+        // change the canonical hash preimage we computed below.
+        List<EventHash> intendedAfterSnapshot = List.copyOf(intendedAfter);
         while (true) {
             EventHash currentHead = cas.getHead(producerId, shardId);
             long hlc = clock.now();
@@ -363,7 +383,7 @@ public final class ProducerContext implements AutoCloseable {
                             schemaHash,
                             producerKeyFingerprint,
                             payload,
-                            List.of());
+                            intendedAfterSnapshot);
             EventHash newHash = new EventHash(sha256(preimage));
             byte[] signature = signer.sign(preimage);
             OndeEvent event =
@@ -375,7 +395,7 @@ public final class ProducerContext implements AutoCloseable {
                             producerKeyFingerprint,
                             payload,
                             signature,
-                            List.of());
+                            intendedAfterSnapshot);
             byte[] encoded = OndeEventCodec.encode(event);
             segments.append(encoded);
             if (cas.compareAndSwap(headKey, currentHead, newHash)) {
