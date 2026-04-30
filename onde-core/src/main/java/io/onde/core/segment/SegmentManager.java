@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.NavigableMap;
 import java.util.NoSuchElementException;
 import java.util.Objects;
-import java.util.TreeMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 
 /**
  * Owns the chain of {@link OndeSegment} files for one producer/shard. Rotates onto a fresh segment
@@ -27,9 +27,31 @@ import java.util.TreeMap;
  * {@code segmentId} is monotonically increasing from 0. Older segments are immutable; only the
  * highest-id segment is open for writing.
  *
- * <p>Threading: same single-writer contract as {@link OndeSegment}. Multiple reader threads may
- * call {@link #records()} concurrently with the writer, but only one writer at a time may invoke
- * {@link #append(byte[])}.
+ * <h2>Threading</h2>
+ *
+ * <p><strong>Single-writer, multi-reader.</strong> Exactly one thread may invoke {@link
+ * #append(byte[])}, {@link #fsync()}, or {@link #close()} — the per-instance write fields ({@code
+ * active}, {@code activeSegmentId}, {@code activeEventCount}) are not synchronised against
+ * concurrent writers. Reader-side methods ({@link #records()}, {@link #closedSegmentIds()}, {@link
+ * #activeSegment()}, {@link #closedSegmentCount()}) are safe to call from any thread concurrently
+ * with the writer because:
+ *
+ * <ul>
+ *   <li>{@code closedSegments} is a {@link ConcurrentSkipListMap} — its iterators are
+ *       weakly-consistent (no {@link java.util.ConcurrentModificationException}), and a writer's
+ *       {@code put} during a concurrent reader's iteration is safe.
+ *   <li>Each {@link OndeSegment} returned to a reader is itself thread-safe (CRC-checked record
+ *       reads use {@code volatile} writePosition with an explicit release fence — see {@link
+ *       OndeSegment#records()}).
+ *   <li>A reader may briefly observe a partially-rotated state where the active reference points to
+ *       the new segment but the old one is also visible in {@code closedSegments}. Both views are
+ *       consistent at their own boundaries — events are not duplicated because each segment's
+ *       iterator snapshots its own write position at construction.
+ * </ul>
+ *
+ * <p>The single-writer contract is enforced by the caller (typically {@link
+ * io.onde.core.producer.ProducerContext}'s outer write lock). Exposing {@link #append(byte[])} to
+ * concurrent writers will silently corrupt the segment.
  */
 public final class SegmentManager implements AutoCloseable {
 
@@ -38,9 +60,15 @@ public final class SegmentManager implements AutoCloseable {
     private final int shardId;
     private final long segmentSize;
     private final Path dataDir;
+    private final CorruptionListener corruptionListener;
 
-    /** Closed (read-only) segments keyed by their segment id. Sorted ascending. */
-    private final NavigableMap<Long, OndeSegment> closedSegments = new TreeMap<>();
+    /**
+     * Closed (read-only) segments keyed by their segment id, sorted ascending. {@link
+     * ConcurrentSkipListMap} so reader threads can iterate {@code values()} / {@code keySet()}
+     * concurrently with the single writer's {@code put} during {@link #rotate()} without throwing
+     * {@link java.util.ConcurrentModificationException} or producing torn keys.
+     */
+    private final NavigableMap<Long, OndeSegment> closedSegments = new ConcurrentSkipListMap<>();
 
     /** Currently-active (read-write) segment. Never null between open and close. */
     private OndeSegment active;
@@ -59,7 +87,8 @@ public final class SegmentManager implements AutoCloseable {
             OndeSegment active,
             long activeSegmentId,
             long activeEventCount,
-            long activeCreatedAt) {
+            long activeCreatedAt,
+            CorruptionListener corruptionListener) {
         this.cas = cas;
         this.producerId = producerId;
         this.shardId = shardId;
@@ -69,6 +98,8 @@ public final class SegmentManager implements AutoCloseable {
         this.activeSegmentId = activeSegmentId;
         this.activeEventCount = activeEventCount;
         this.activeCreatedAt = activeCreatedAt;
+        this.corruptionListener =
+                corruptionListener == null ? CorruptionListener.NONE : corruptionListener;
     }
 
     /**
@@ -81,9 +112,27 @@ public final class SegmentManager implements AutoCloseable {
     public static SegmentManager open(
             Path dataDir, String producerId, int shardId, long segmentSize, CasStore cas)
             throws IOException {
+        return open(dataDir, producerId, shardId, segmentSize, cas, CorruptionListener.NONE);
+    }
+
+    /**
+     * Variant accepting a {@link CorruptionListener} that fires on any segment's CRC failure
+     * (prompt 02.08, T3 fault model). The listener is propagated to every {@link OndeSegment}
+     * opened by this manager — current active and any recovered closed segments.
+     */
+    public static SegmentManager open(
+            Path dataDir,
+            String producerId,
+            int shardId,
+            long segmentSize,
+            CasStore cas,
+            CorruptionListener corruptionListener)
+            throws IOException {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(producerId, "producerId");
         Objects.requireNonNull(cas, "cas");
+        CorruptionListener listener =
+                corruptionListener == null ? CorruptionListener.NONE : corruptionListener;
         Files.createDirectories(dataDir);
 
         List<SegmentMetadata> existing = cas.listSegments(producerId, shardId);
@@ -98,7 +147,8 @@ public final class SegmentManager implements AutoCloseable {
             activeEventCount = 0L;
             activeCreatedAt = System.currentTimeMillis();
             activeSegment =
-                    new OndeSegment(fileFor(dataDir, producerId, shardId, activeId), segmentSize);
+                    new OndeSegment(
+                            fileFor(dataDir, producerId, shardId, activeId), segmentSize, listener);
             mgr =
                     new SegmentManager(
                             cas,
@@ -109,7 +159,8 @@ public final class SegmentManager implements AutoCloseable {
                             activeSegment,
                             activeId,
                             activeEventCount,
-                            activeCreatedAt);
+                            activeCreatedAt,
+                            listener);
             mgr.persistActiveMetadata();
             return mgr;
         }
@@ -121,7 +172,8 @@ public final class SegmentManager implements AutoCloseable {
         activeEventCount = last.getEventCount();
         activeCreatedAt = last.getCreatedAt();
         activeSegment =
-                new OndeSegment(fileFor(dataDir, producerId, shardId, activeId), segmentSize);
+                new OndeSegment(
+                        fileFor(dataDir, producerId, shardId, activeId), segmentSize, listener);
         mgr =
                 new SegmentManager(
                         cas,
@@ -132,12 +184,15 @@ public final class SegmentManager implements AutoCloseable {
                         activeSegment,
                         activeId,
                         activeEventCount,
-                        activeCreatedAt);
+                        activeCreatedAt,
+                        listener);
         for (int i = 0; i < existing.size() - 1; i++) {
             SegmentMetadata md = existing.get(i);
             OndeSegment seg =
                     new OndeSegment(
-                            fileFor(dataDir, producerId, shardId, md.getSegmentId()), segmentSize);
+                            fileFor(dataDir, producerId, shardId, md.getSegmentId()),
+                            segmentSize,
+                            listener);
             mgr.closedSegments.put(md.getSegmentId(), seg);
         }
         return mgr;
@@ -177,8 +232,9 @@ public final class SegmentManager implements AutoCloseable {
 
     /**
      * Iterate every record across every segment owned by this manager, in chronological
-     * (segment-then-offset) order. Single-threaded use only — same contract as {@link
-     * OndeSegment#records()}.
+     * (segment-then-offset) order. Safe to call from any thread concurrently with the single writer
+     * (see class-level threading section). Each returned iterator is itself stateful and
+     * single-threaded — share the SegmentManager across threads, not one iterator instance.
      */
     public Iterator<byte[]> records() {
         ensureOpen();
@@ -291,10 +347,14 @@ public final class SegmentManager implements AutoCloseable {
         cas.putSegmentMetadata(producerId, shardId, activeSegmentId, closedMd);
         closedSegments.put(activeSegmentId, active);
 
-        // Open the next segment.
+        // Open the next segment — propagate the corruption listener so a future CRC failure
+        // on any post-rotation segment also escalates to the node's health state.
         long nextId = activeSegmentId + 1;
         OndeSegment next =
-                new OndeSegment(fileFor(dataDir, producerId, shardId, nextId), segmentSize);
+                new OndeSegment(
+                        fileFor(dataDir, producerId, shardId, nextId),
+                        segmentSize,
+                        corruptionListener);
         this.active = next;
         this.activeSegmentId = nextId;
         this.activeEventCount = 0L;

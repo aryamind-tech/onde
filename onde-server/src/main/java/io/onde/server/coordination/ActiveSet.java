@@ -26,8 +26,12 @@ public record ActiveSet(long generation, String primary, List<String> backups, i
         if (generation < 0) {
             throw new IllegalArgumentException("generation must be non-negative: " + generation);
         }
-        if (minReplicas < 1) {
-            throw new IllegalArgumentException("minReplicas must be ≥ 1: " + minReplicas);
+        if (minReplicas < 2) {
+            throw new IllegalArgumentException(
+                    "minReplicas must be ≥ 2 (primary + at least one backup). Single-replica"
+                            + " clusters violate invariant I-AS-2 — there is no honest REGIONAL"
+                            + " durability without a peer to ack the write. Got: "
+                            + minReplicas);
         }
         if (backups.contains(primary)) {
             throw new IllegalArgumentException(

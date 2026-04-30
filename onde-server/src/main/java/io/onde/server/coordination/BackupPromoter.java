@@ -4,7 +4,11 @@
  */
 package io.onde.server.coordination;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.onde.proto.coordination.PrimaryRecord;
+import io.onde.server.ConfigValidation;
 import io.onde.server.detection.PhiAccrualDetector;
 import java.time.Duration;
 import java.util.Objects;
@@ -14,6 +18,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Backup-side primary-promotion driver (T6 §11.1 Fenced Handover Protocol). Watches a {@link
@@ -41,6 +46,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       third node has already taken over. We log and stay as backup. (Future prompt may add
  *       re-discovery.)
  * </ul>
+ *
+ * <h2>Chain-promotion guard (prompt 02.10c)</h2>
+ *
+ * <p>{@link Builder#expectedPredecessor expectedPredecessor} pins this promoter to the primary it
+ * was watching at construction time. Generation-only CAS is not enough to prevent two backups from
+ * each "succeeding" promotion when their polls arrive sequentially: backup-A wins gen=2, backup-B's
+ * later poll reads the new record (gen=2, primary=A) and CAS-es to gen=3 with itself, leaving the
+ * cluster with backup-B promoted but no remaining backups (A had already deregistered itself). The
+ * predecessor pin makes the second promoter refuse: if the etcd record no longer points at the
+ * predecessor we were watching, somebody else already replaced it and we have no business taking
+ * over. {@code null} predecessor preserves legacy behaviour for the bootstrap case (no primary
+ * exists yet) — every other call site MUST pass the current primary's nodeId. Refusals increment
+ * {@link #chainPromotionRefusedCount} so a coordination misbehaviour is observable.
  */
 public final class BackupPromoter implements AutoCloseable {
 
@@ -51,6 +69,7 @@ public final class BackupPromoter implements AutoCloseable {
     private final PhiAccrualDetector detector;
     private final String producerId;
     private final String thisNodeId;
+    private final String expectedPredecessor;
     private final double phiThreshold;
     private final Duration pollInterval;
     private final PromotionCallback onPromoted;
@@ -59,6 +78,22 @@ public final class BackupPromoter implements AutoCloseable {
     private final AtomicBoolean promoted = new AtomicBoolean(false);
     private final AtomicBoolean stopped = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    /**
+     * Number of poll ticks where an etcd RPC threw {@link EtcdUnavailableException}, forcing the
+     * promoter to retry next tick (prompt 02.10, Gap C). Surfaced via {@code
+     * onde.coordination.promoter.etcd_unavailable_retries} so a sustained etcd outage during a
+     * suspected failover paints a visible spike.
+     */
+    private final AtomicLong etcdUnavailableRetries = new AtomicLong();
+
+    /**
+     * Times this promoter saw a primary record in etcd that no longer matched its {@link
+     * #expectedPredecessor} and refused to promote (prompt 02.10c). A non-zero count means another
+     * backup beat us to the failover and we correctly stood down — the cluster did not pick up a
+     * second, would-be-empty primary.
+     */
+    private final AtomicLong chainPromotionRefused = new AtomicLong();
 
     private ScheduledFuture<?> task;
 
@@ -71,6 +106,7 @@ public final class BackupPromoter implements AutoCloseable {
             PhiAccrualDetector detector,
             String producerId,
             String thisNodeId,
+            String expectedPredecessor,
             double phiThreshold,
             Duration pollInterval,
             PromotionCallback onPromoted,
@@ -80,6 +116,7 @@ public final class BackupPromoter implements AutoCloseable {
         this.detector = detector;
         this.producerId = producerId;
         this.thisNodeId = thisNodeId;
+        this.expectedPredecessor = expectedPredecessor;
         this.phiThreshold = phiThreshold;
         this.pollInterval = pollInterval;
         this.onPromoted = onPromoted;
@@ -108,6 +145,66 @@ public final class BackupPromoter implements AutoCloseable {
         return promoted.get();
     }
 
+    /**
+     * True after the promoter has stopped polling — either because it won, lost the CAS race, or
+     * refused promotion under the predecessor guard. Once stopped the promoter never fires again.
+     */
+    public boolean isStopped() {
+        return stopped.get();
+    }
+
+    /**
+     * How many poll ticks raced into an {@link EtcdUnavailableException} and had to retry (prompt
+     * 02.10, Gap C). Monotonically increasing.
+     */
+    public long etcdUnavailableRetryCount() {
+        return etcdUnavailableRetries.get();
+    }
+
+    /**
+     * How many poll ticks observed a primary record whose nodeId no longer matched our {@link
+     * Builder#expectedPredecessor expectedPredecessor} and refused to promote (prompt 02.10c).
+     * Monotonically increasing; non-zero indicates this promoter correctly declined a chain
+     * promotion after another backup had already won the failover.
+     */
+    public long chainPromotionRefusedCount() {
+        return chainPromotionRefused.get();
+    }
+
+    /**
+     * Bind {@code onde.coordination.promoter.etcd_unavailable_retries} and {@code
+     * onde.coordination.promoter.chain_promotion_refused} on {@code registry}. Tag {@code node_id}
+     * identifies the suspected new primary. Operators see the etcd-retry gauge climb when the
+     * backup is trying to claim the role but etcd is partitioned, and see the chain-refused gauge
+     * climb when this backup correctly stood down because another peer had already promoted.
+     */
+    public void registerMetrics(MeterRegistry registry) {
+        Objects.requireNonNull(registry, "registry");
+        Tags tags = Tags.of("node_id", thisNodeId, "producer_id", producerId);
+        Gauge.builder(
+                        "onde.coordination.promoter.etcd_unavailable_retries",
+                        this,
+                        p -> (double) p.etcdUnavailableRetryCount())
+                .description(
+                        "Number of poll ticks where the BackupPromoter could not reach etcd to"
+                                + " claim primary ownership. A sustained climb during a suspected"
+                                + " failover indicates a coordination outage blocking promotion.")
+                .tags(tags)
+                .register(registry);
+        Gauge.builder(
+                        "onde.coordination.promoter.chain_promotion_refused",
+                        this,
+                        p -> (double) p.chainPromotionRefusedCount())
+                .description(
+                        "Number of poll ticks where the BackupPromoter saw a primary record that"
+                                + " no longer matched its expectedPredecessor and refused to"
+                                + " promote. Non-zero means another backup beat us to the"
+                                + " failover; we correctly stood down to prevent a second"
+                                + " would-be-empty primary.")
+                .tags(tags)
+                .register(registry);
+    }
+
     private void tryPromote() {
         if (stopped.get() || closed.get()) {
             return;
@@ -121,6 +218,23 @@ public final class BackupPromoter implements AutoCloseable {
         try {
             current = coordinator.getCurrentPrimary(producerId);
         } catch (EtcdUnavailableException e) {
+            etcdUnavailableRetries.incrementAndGet();
+            return;
+        }
+        // Chain-promotion guard (prompt 02.10c). If a predecessor was specified and the etcd
+        // record has already been replaced with a different node, somebody else won the
+        // failover before us — promoting now would create a second, would-be-empty primary
+        // (the prior winner has already deregistered itself from the backup list, so our
+        // post-promotion listBackups would return zero peers). Stop polling permanently.
+        // Empty current is fine (legitimate first-promotion or post-bootstrap window): the
+        // existing CAS path will handle it, and the etcd Txn itself rejects conflicting
+        // writes.
+        if (expectedPredecessor != null
+                && current.isPresent()
+                && !current.get().getNodeId().equals(expectedPredecessor)) {
+            chainPromotionRefused.incrementAndGet();
+            stopped.set(true);
+            cancelTask();
             return;
         }
         long expectedGen = current.map(PrimaryRecord::getGeneration).orElse(0L);
@@ -129,6 +243,7 @@ public final class BackupPromoter implements AutoCloseable {
         try {
             won = coordinator.tryBecomePrimary(producerId, expectedGen, newGen, thisNodeId);
         } catch (EtcdUnavailableException e) {
+            etcdUnavailableRetries.incrementAndGet();
             return;
         }
         if (!won) {
@@ -181,6 +296,8 @@ public final class BackupPromoter implements AutoCloseable {
         private PhiAccrualDetector detector;
         private String producerId;
         private String thisNodeId;
+        private String expectedPredecessor;
+        private boolean expectedPredecessorSet;
         private double phiThreshold = PhiAccrualDetector.DEFAULT_THRESHOLD;
         private Duration pollInterval = DEFAULT_POLL_INTERVAL;
         private PromotionCallback onPromoted;
@@ -206,13 +323,29 @@ public final class BackupPromoter implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Pin the promoter to the primary nodeId it was watching at construction time (prompt
+         * 02.10c). The promoter will refuse to promote if the etcd primary record no longer points
+         * at this node — that means another backup already won the failover and a chain promotion
+         * would leave us with a primary that has zero remaining backups. Pass {@code null} only for
+         * the bootstrap case where no primary exists yet; every production call site MUST pass the
+         * current primary's nodeId. This setter MUST be called before {@link #build()}; the lack of
+         * a default is deliberate so call sites cannot silently inherit unsafe behaviour.
+         */
+        public Builder expectedPredecessor(String expectedPredecessor) {
+            this.expectedPredecessor = expectedPredecessor;
+            this.expectedPredecessorSet = true;
+            return this;
+        }
+
         public Builder phiThreshold(double threshold) {
-            this.phiThreshold = threshold;
+            this.phiThreshold = ConfigValidation.requirePhiThresholdInRange(threshold);
             return this;
         }
 
         public Builder pollInterval(Duration interval) {
-            this.pollInterval = interval;
+            this.pollInterval =
+                    io.onde.server.ConfigValidation.requirePositive(interval, "pollInterval");
             return this;
         }
 
@@ -231,6 +364,12 @@ public final class BackupPromoter implements AutoCloseable {
             Objects.requireNonNull(detector, "detector");
             Objects.requireNonNull(producerId, "producerId");
             Objects.requireNonNull(thisNodeId, "thisNodeId");
+            if (!expectedPredecessorSet) {
+                throw new IllegalStateException(
+                        "expectedPredecessor must be set explicitly (pass null only for bootstrap"
+                                + " — no current primary in etcd). See BackupPromoter javadoc"
+                                + " (prompt 02.10c).");
+            }
             ScheduledExecutorService sched = scheduler;
             boolean owns = false;
             if (sched == null) {
@@ -248,6 +387,7 @@ public final class BackupPromoter implements AutoCloseable {
                     detector,
                     producerId,
                     thisNodeId,
+                    expectedPredecessor,
                     phiThreshold,
                     pollInterval,
                     onPromoted,

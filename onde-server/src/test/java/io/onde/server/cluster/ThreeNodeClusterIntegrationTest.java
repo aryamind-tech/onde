@@ -188,12 +188,20 @@ class ThreeNodeClusterIntegrationTest {
                     server.promote();
                 };
 
+        // Pin the promoter to the primary it's about to start watching (prompt 02.10c). If the
+        // primary record changes under us before our phi trips, that's a chain-promotion attempt
+        // and we must stand down.
+        String predecessorNodeId =
+                etcd.getCurrentPrimary(PRODUCER_ID)
+                        .map(io.onde.proto.coordination.PrimaryRecord::getNodeId)
+                        .orElse(null);
         BackupPromoter promoter =
                 BackupPromoter.builder()
                         .coordinator(etcd)
                         .detector(detector)
                         .producerId(PRODUCER_ID)
                         .thisNodeId(nodeId)
+                        .expectedPredecessor(predecessorNodeId)
                         .pollInterval(Duration.ofMillis(100))
                         .onPromoted(onPromoted)
                         .build();
@@ -335,7 +343,7 @@ class ThreeNodeClusterIntegrationTest {
 
             // Wait for one of the backups to win the etcd CAS — must happen within 2s of
             // primary death (acceptance criterion).
-            BackupRig newPrimaryRig = waitForOneToBePromoted(n2, n3, 4_000L);
+            BackupRig newPrimaryRig = waitForOneToBePromoted(etcd, n2, n3, 4_000L);
             BackupRig surviving = (newPrimaryRig == n2) ? n3 : n2;
             String newPrimaryId = newPrimaryRig.server.config().nodeId();
             String survivingId = surviving.server.config().nodeId();
@@ -669,7 +677,7 @@ class ThreeNodeClusterIntegrationTest {
 
             primary.close();
 
-            BackupRig newPrimaryRig = waitForOneToBePromoted(n2, n3, 4_000L);
+            BackupRig newPrimaryRig = waitForOneToBePromoted(etcd, n2, n3, 4_000L);
             BackupRig surviving = (newPrimaryRig == n2) ? n3 : n2;
 
             // Wait for the new primary's MBRM to come up + connect to the surviving backup.
@@ -1202,15 +1210,34 @@ class ThreeNodeClusterIntegrationTest {
     // Helpers
     // -------------------------------------------------------------------------
 
-    private static BackupRig waitForOneToBePromoted(BackupRig a, BackupRig b, long timeoutMillis)
+    /**
+     * Return the rig whose nodeId matches the current etcd primary record (prompt 02.10c). Polling
+     * a local {@code isPromoted()} flag is unsafe under chain-promotion races: both rigs can flip
+     * to "promoted" within a single 50ms tick, so the first-seen rig may be the loser of the
+     * etcd-side race. etcd is the only ground truth for "who is the primary right now". Also waits
+     * for the matched rig's local {@code isPromoted()} flag so the caller can immediately use the
+     * server (its promotion callback has finished attaching MBRM).
+     */
+    private static BackupRig waitForOneToBePromoted(
+            EtcdCoordinator etcd, BackupRig a, BackupRig b, long timeoutMillis)
             throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMillis;
         while (System.currentTimeMillis() < deadline) {
-            if (a.server.isPromoted()) {
-                return a;
-            }
-            if (b.server.isPromoted()) {
-                return b;
+            Optional<io.onde.proto.coordination.PrimaryRecord> current =
+                    etcd.getCurrentPrimary(PRODUCER_ID);
+            if (current.isPresent()) {
+                String primaryId = current.get().getNodeId();
+                BackupRig match;
+                if (primaryId.equals(a.server.config().nodeId())) {
+                    match = a;
+                } else if (primaryId.equals(b.server.config().nodeId())) {
+                    match = b;
+                } else {
+                    match = null;
+                }
+                if (match != null && match.server.isPromoted()) {
+                    return match;
+                }
             }
             Thread.sleep(50);
         }

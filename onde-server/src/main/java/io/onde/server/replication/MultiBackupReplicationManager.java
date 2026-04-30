@@ -6,6 +6,9 @@ package io.onde.server.replication;
 
 import io.grpc.ManagedChannel;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.onde.core.cas.CasStore;
 import io.onde.core.cas.proto.ActiveSetMetadata;
 import io.onde.core.event.OndeEvent;
@@ -22,9 +25,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -70,6 +75,16 @@ public final class MultiBackupReplicationManager implements AutoCloseable {
     private final Object membershipLock = new Object();
 
     /**
+     * Counters for the per-event active-set provenance write (prompt 02.08b, I-AS-4 negative test).
+     * Failures must be observable: a swallowed exception would leave events durable but their
+     * provenance silently absent, and the gap would only surface during week 5 .owp generation —
+     * far from the actual cause.
+     */
+    private final Counter metadataWriteSuccess;
+
+    private final Counter metadataWriteFailure;
+
+    /**
      * Optional {@link ActiveSetManager} (prompt 02.07b). When wired, per-backup grace-period expiry
      * triggers a CAS reconfiguration in etcd before the cluster ack semantics relax — invariant
      * I-AS-1, the contract that distinguishes active-set reconfiguration from quorum (T23). Null in
@@ -104,13 +119,27 @@ public final class MultiBackupReplicationManager implements AutoCloseable {
             int shardId,
             Duration replicationTimeout,
             Duration gracePeriod,
-            ActiveSetManager activeSetManager) {
+            ActiveSetManager activeSetManager,
+            MeterRegistry meterRegistry) {
         this.cas = cas;
         this.producerId = producerId;
         this.shardId = shardId;
         this.replicationTimeout = replicationTimeout;
         this.gracePeriod = gracePeriod;
         this.activeSetManager = activeSetManager;
+        MeterRegistry registry = meterRegistry != null ? meterRegistry : new SimpleMeterRegistry();
+        this.metadataWriteSuccess =
+                Counter.builder("onde.metadata.active_set.write.success")
+                        .description("Successful active-set metadata writes per event.")
+                        .tag("producer_id", producerId)
+                        .register(registry);
+        this.metadataWriteFailure =
+                Counter.builder("onde.metadata.active_set.write.failure")
+                        .description(
+                                "Failed active-set metadata writes per event — indicates"
+                                        + " provenance gap for affected events.")
+                        .tag("producer_id", producerId)
+                        .register(registry);
         if (activeSetManager != null) {
             // Sync local membership against the etcd source of truth on every change. We never
             // auto-add (we don't know endpoints here); but we do auto-remove so a peer-driven
@@ -194,12 +223,43 @@ public final class MultiBackupReplicationManager implements AutoCloseable {
         try {
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
                     .get(replicationTimeout.toMillis() * 2L, TimeUnit.MILLISECONDS);
-        } catch (Exception e) {
-            // The per-backup tasks swallow WriteUnavailableException internally; reaching here
-            // means an unexpected failure inside the fanout (interrupt, rejected execution,
-            // etc.). Surface as an unavailable write so the caller can retry.
+        } catch (TimeoutException e) {
+            // The composite allOf-timeout fires when at least one per-backup task did not finish
+            // within 2× replicationTimeout. Per-backup tasks swallow WriteUnavailableException
+            // internally, so a TimeoutException here is the slowest backup running long, not a
+            // semantic failure — surface as UNAVAILABLE so the caller can retry.
             throw new WriteUnavailableException(
-                    "fan-out replication failed for " + producerId + ": " + e.getMessage(), e);
+                    "fan-out replication for "
+                            + producerId
+                            + " timed out after "
+                            + (replicationTimeout.toMillis() * 2L)
+                            + "ms",
+                    e);
+        } catch (ExecutionException e) {
+            // A per-backup task threw an unchecked exception that escaped its inner try/catch
+            // (a programming error in handleLocalCommit's contract or an OutOfMemoryError that
+            // propagated). Surface to the caller with the underlying cause.
+            throw new WriteUnavailableException(
+                    "fan-out replication for " + producerId + " failed: " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            // Restore the interrupt flag for the calling thread (Java concurrency contract) so
+            // higher-level code can observe the interruption and abort cleanly.
+            Thread.currentThread().interrupt();
+            throw new WriteUnavailableException(
+                    "interrupted while awaiting fan-out replication for " + producerId, e);
+        } catch (RuntimeException e) {
+            // Defensive arm for unexpected runtime failures inside CompletableFuture machinery
+            // (rejected execution after fanoutExecutor shutdown, CancellationException from a
+            // racing close, etc.). Surface so the caller doesn't observe a silent partial fan-out.
+            throw new WriteUnavailableException(
+                    "fan-out replication for "
+                            + producerId
+                            + " failed unexpectedly: "
+                            + e.getMessage()
+                            + " ("
+                            + e.getClass().getSimpleName()
+                            + ")",
+                    e);
         }
 
         int blockedCount = 0;
@@ -244,9 +304,29 @@ public final class MultiBackupReplicationManager implements AutoCloseable {
                             .setMinReplicas(activeSnapshot.minReplicas())
                             .build();
             cas.putActiveSetMetadata(event.hash(), md);
-        } catch (RuntimeException ignored) {
-            // best-effort metadata write — see field docs
+            metadataWriteSuccess.increment();
+        } catch (RuntimeException ex) {
+            // Provenance is operational metadata, not part of I1. The event itself is durable
+            // (already in segment + replicated) so we MUST NOT rethrow — that would create
+            // segment/metadata inconsistency. But we MUST surface the failure so the operator
+            // sees it before the week-5 verifier flags missing provenance.
+            metadataWriteFailure.increment();
+            System.err.printf(
+                    "[mbrm] failed to record active-set metadata for event %s (generation=%d):"
+                            + " %s. Event is committed to chain but provenance is missing —"
+                            + " verifier will flag this.%n",
+                    event.hash().toHex(), activeSnapshot.generation(), ex.getMessage());
         }
+    }
+
+    /** Cumulative count of successful per-event metadata writes. Test-visible. */
+    public long metadataWriteSuccessCount() {
+        return (long) metadataWriteSuccess.count();
+    }
+
+    /** Cumulative count of failed per-event metadata writes. Test-visible. */
+    public long metadataWriteFailureCount() {
+        return (long) metadataWriteFailure.count();
     }
 
     /**
@@ -429,6 +509,7 @@ public final class MultiBackupReplicationManager implements AutoCloseable {
         private Duration replicationTimeout = DEFAULT_REPLICATION_TIMEOUT;
         private Duration gracePeriod = DEFAULT_GRACE_PERIOD;
         private ActiveSetManager activeSetManager;
+        private MeterRegistry meterRegistry;
 
         public Builder cas(CasStore cas) {
             this.cas = cas;
@@ -446,12 +527,14 @@ public final class MultiBackupReplicationManager implements AutoCloseable {
         }
 
         public Builder replicationTimeout(Duration timeout) {
-            this.replicationTimeout = timeout;
+            this.replicationTimeout =
+                    io.onde.server.ConfigValidation.requirePositive(timeout, "replicationTimeout");
             return this;
         }
 
         public Builder gracePeriod(Duration gracePeriod) {
-            this.gracePeriod = gracePeriod;
+            this.gracePeriod =
+                    io.onde.server.ConfigValidation.requirePositive(gracePeriod, "gracePeriod");
             return this;
         }
 
@@ -466,11 +549,29 @@ public final class MultiBackupReplicationManager implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Bind the per-event metadata counters ({@code
+         * onde.metadata.active_set.write.success/failure}) to this registry. Optional; defaults to
+         * a fresh {@link SimpleMeterRegistry} so the counters are still incrementable for {@link
+         * MultiBackupReplicationManager#metadataWriteSuccessCount()} / {@link
+         * MultiBackupReplicationManager#metadataWriteFailureCount()} reads.
+         */
+        public Builder meterRegistry(MeterRegistry meterRegistry) {
+            this.meterRegistry = meterRegistry;
+            return this;
+        }
+
         public MultiBackupReplicationManager build() {
             Objects.requireNonNull(cas, "cas");
             Objects.requireNonNull(producerId, "producerId");
             return new MultiBackupReplicationManager(
-                    cas, producerId, shardId, replicationTimeout, gracePeriod, activeSetManager);
+                    cas,
+                    producerId,
+                    shardId,
+                    replicationTimeout,
+                    gracePeriod,
+                    activeSetManager,
+                    meterRegistry);
         }
     }
 }

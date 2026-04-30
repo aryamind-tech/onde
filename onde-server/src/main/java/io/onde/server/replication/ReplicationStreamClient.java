@@ -6,6 +6,9 @@ package io.onde.server.replication;
 
 import io.grpc.ManagedChannel;
 import io.grpc.stub.StreamObserver;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
 import io.onde.proto.OndeNodeServiceGrpc;
@@ -172,6 +175,41 @@ public final class ReplicationStreamClient implements AutoCloseable {
     /** True once {@link #close()} has been invoked or the backend stream has failed. */
     public boolean isFailed() {
         return closed || streamFailure.get() != null;
+    }
+
+    /**
+     * Number of replication events sent but not yet acked (or failed). Sourced from the live
+     * pending map so the counter cannot drift relative to actual in-flight state (prompt 02.10, Gap
+     * E). Drives the {@code onde.replication.in_flight_count} gauge.
+     */
+    public int inFlightCount() {
+        return pending.size();
+    }
+
+    /**
+     * Bind {@code onde.replication.in_flight_count} on {@code registry}, tagged with the producer
+     * id and the supplied {@code backupNodeId} so each primary→backup pair gets its own series. A
+     * persistent non-zero value during steady-state writes means a backup is unable to ack —
+     * usually a stuck stream (T6 §11.1).
+     */
+    public void registerMetrics(MeterRegistry registry, String backupNodeId) {
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(backupNodeId, "backupNodeId");
+        Tags tags =
+                Tags.of(
+                        "producer_id",
+                        producerId,
+                        "shard_id",
+                        Integer.toString(shardId),
+                        "backup_node_id",
+                        backupNodeId);
+        Gauge.builder("onde.replication.in_flight_count", this, c -> (double) c.inFlightCount())
+                .description(
+                        "Replication events sent to this backup but not yet acked. A non-zero"
+                                + " steady-state value indicates the backup has stalled — the"
+                                + " primary's grace period will eventually trip into DEGRADED.")
+                .tags(tags)
+                .register(registry);
     }
 
     private void failAllPending(Throwable t) {

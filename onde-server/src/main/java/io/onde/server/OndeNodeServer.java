@@ -6,9 +6,17 @@ package io.onde.server;
 
 import io.grpc.Server;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.onde.core.event.EventHash;
 import io.onde.core.producer.ProducerContext;
 import io.onde.core.time.HybridLogicalClock;
+import io.onde.server.coordination.ActiveSetManager;
+import io.onde.server.coordination.ActiveSetMembershipCheck;
 import io.onde.server.coordination.PrimarySelfCheck;
+import io.onde.server.health.DiskSpaceGuard;
+import io.onde.server.health.NodeHealthState;
 import io.onde.server.read.PullHandler;
 import io.onde.server.read.ReadCache;
 import io.onde.server.replication.GracePeriodManager;
@@ -19,6 +27,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
@@ -48,12 +57,27 @@ public final class OndeNodeServer implements AutoCloseable {
     /** Default graceful-shutdown timeout. Matches the prompt's 5-second SLO. */
     public static final Duration DEFAULT_SHUTDOWN_TIMEOUT = Duration.ofSeconds(5);
 
+    /** Maximum events scanned by the startup metadata-coverage audit (prompt 02.08b). */
+    public static final int STARTUP_AUDIT_MAX_EVENTS = 1000;
+
     private final OndeNodeServerConfig config;
     private final ProducerContext producer;
     private final HybridLogicalClock clock;
     private final GracePeriodManager gracePeriod;
     private final MultiBackupReplicationManager multiBackup;
     private final ReadCache readCache;
+    private final NodeHealthState nodeHealth;
+    private final DiskSpaceGuard diskSpaceGuard;
+    private final ScheduledExecutorService healthScheduler;
+    private final MeterRegistry meterRegistry;
+
+    /**
+     * Most recent count from the startup metadata-coverage audit (prompt 02.08b). Bound to the
+     * {@code onde.metadata.active_set.gap_count} gauge so operators see the count without grepping
+     * logs.
+     */
+    private volatile int activeSetMetadataGapCount;
+
     private final ExecutorService handlerExecutor;
     private final Server grpcServer;
     private volatile boolean closed;
@@ -65,6 +89,11 @@ public final class OndeNodeServer implements AutoCloseable {
             GracePeriodManager gracePeriod,
             MultiBackupReplicationManager multiBackup,
             ReadCache readCache,
+            NodeHealthState nodeHealth,
+            DiskSpaceGuard diskSpaceGuard,
+            ScheduledExecutorService healthScheduler,
+            MeterRegistry meterRegistry,
+            int activeSetMetadataGapCount,
             ExecutorService handlerExecutor,
             Server grpcServer) {
         this.config = config;
@@ -73,6 +102,11 @@ public final class OndeNodeServer implements AutoCloseable {
         this.gracePeriod = gracePeriod;
         this.multiBackup = multiBackup;
         this.readCache = readCache;
+        this.nodeHealth = nodeHealth;
+        this.diskSpaceGuard = diskSpaceGuard;
+        this.healthScheduler = healthScheduler;
+        this.meterRegistry = meterRegistry;
+        this.activeSetMetadataGapCount = activeSetMetadataGapCount;
         this.handlerExecutor = handlerExecutor;
         this.grpcServer = grpcServer;
     }
@@ -159,6 +193,36 @@ public final class OndeNodeServer implements AutoCloseable {
             Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
             PrimarySelfCheck selfCheck)
             throws IOException {
+        return start(config, replication, gpmFactory, mbrmFactory, selfCheck, null);
+    }
+
+    /**
+     * Variant accepting an {@link ActiveSetManager} so an {@link ActiveSetMembershipCheck} can be
+     * wired into the per-append path (prompt 02.08, Gap 1). The membership check is skipped if
+     * {@code activeSetManager} is {@code null}.
+     */
+    public static OndeNodeServer startWithActiveSet(
+            OndeNodeServerConfig config,
+            Function<ProducerContext, MultiBackupReplicationManager> managerFactory,
+            ActiveSetManager activeSetManager)
+            throws IOException {
+        return start(
+                config,
+                null,
+                null,
+                Objects.requireNonNull(managerFactory, "managerFactory"),
+                null,
+                Objects.requireNonNull(activeSetManager, "activeSetManager"));
+    }
+
+    private static OndeNodeServer start(
+            OndeNodeServerConfig config,
+            ReplicationStreamClient replication,
+            Function<ProducerContext, GracePeriodManager> gpmFactory,
+            Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
+            PrimarySelfCheck selfCheck,
+            ActiveSetManager activeSetManager)
+            throws IOException {
         Objects.requireNonNull(config, "config");
         if (config.tlsEnabled()) {
             throw new IllegalStateException(
@@ -166,13 +230,19 @@ public final class OndeNodeServer implements AutoCloseable {
                             + " for the mTLS prompt");
         }
 
+        // Operational guards (prompt 02.08) — created BEFORE the producer so the corruption
+        // listener is wired through to every OndeSegment as it opens.
+        NodeHealthState nodeHealth = new NodeHealthState();
         ProducerContext producer =
                 ProducerContext.open(
                         config.dataDir(),
                         config.producerId(),
                         config.shardId(),
                         config.segmentSize(),
-                        config.keyPair());
+                        config.keyPair(),
+                        ProducerContext.DEFAULT_FSYNC_MODE,
+                        ProducerContext.DEFAULT_BATCH_SIZE,
+                        nodeHealth.asCorruptionListener());
 
         HybridLogicalClock clock = new HybridLogicalClock();
         GracePeriodManager gracePeriod = null;
@@ -214,6 +284,43 @@ public final class OndeNodeServer implements AutoCloseable {
                 ReadCache.create(
                         producer.segments(), producer.cas(), config.producerId(), config.shardId());
         PullHandler pullHandler = new PullHandler(producer, readCache);
+
+        // Startup audit (prompt 02.08b): walk up to STARTUP_AUDIT_MAX_EVENTS events and count
+        // those without active-set metadata. Bounded scan so multi-million-event chains don't
+        // make startup slow. The metric is the operator-visible signal; the warn log surfaces
+        // the first missing hash for triage.
+        MeterRegistry meterRegistry = new SimpleMeterRegistry();
+        BackupNodeServer.registerHlcMetrics(meterRegistry, clock, config.nodeId());
+        int initialGapCount =
+                producer.findEventsMissingActiveSetMetadata(
+                                EventHash.GENESIS, STARTUP_AUDIT_MAX_EVENTS)
+                        .size();
+
+        // Disk-space guard (prompt 02.08, T3). Always-on operational guard. Polling cadence
+        // 30s; the guard's enforceWritable() consults the cached status and never blocks the
+        // hot path on a filesystem probe.
+        ScheduledExecutorService healthScheduler =
+                Executors.newSingleThreadScheduledExecutor(
+                        r -> {
+                            Thread t = new Thread(r, "onde-health-" + config.nodeId());
+                            t.setDaemon(true);
+                            return t;
+                        });
+        DiskSpaceGuard diskSpaceGuard =
+                DiskSpaceGuard.create(
+                                config.dataDir(),
+                                DiskSpaceGuard.DEFAULT_CHECK_INTERVAL,
+                                healthScheduler)
+                        .start();
+
+        // Active-set membership check (prompt 02.08, Gap 1) — wired only when an
+        // ActiveSetManager has been provided. Otherwise membership is irrelevant for this
+        // node (legacy two-node deployments, single-node tests).
+        ActiveSetMembershipCheck membershipCheck =
+                activeSetManager == null
+                        ? null
+                        : ActiveSetMembershipCheck.create(activeSetManager, config.nodeId());
+
         OndeNodeServiceImpl service =
                 new OndeNodeServiceImpl(
                         producer,
@@ -222,6 +329,9 @@ public final class OndeNodeServer implements AutoCloseable {
                         gracePeriod,
                         multiBackup,
                         selfCheck,
+                        membershipCheck,
+                        diskSpaceGuard,
+                        nodeHealth,
                         OndeNodeServiceImpl.DEFAULT_REPLICATION_TIMEOUT,
                         pullHandler);
 
@@ -240,6 +350,12 @@ public final class OndeNodeServer implements AutoCloseable {
                             .start();
         } catch (IOException | RuntimeException e) {
             handlerExecutor.shutdownNow();
+            try {
+                diskSpaceGuard.close();
+            } catch (RuntimeException closeFail) {
+                e.addSuppressed(closeFail);
+            }
+            healthScheduler.shutdownNow();
             if (multiBackup != null) {
                 try {
                     multiBackup.close();
@@ -261,15 +377,41 @@ public final class OndeNodeServer implements AutoCloseable {
             }
             throw e;
         }
-        return new OndeNodeServer(
-                config,
-                producer,
-                clock,
-                gracePeriod,
-                multiBackup,
-                readCache,
-                handlerExecutor,
-                grpcServer);
+        OndeNodeServer server =
+                new OndeNodeServer(
+                        config,
+                        producer,
+                        clock,
+                        gracePeriod,
+                        multiBackup,
+                        readCache,
+                        nodeHealth,
+                        diskSpaceGuard,
+                        healthScheduler,
+                        meterRegistry,
+                        initialGapCount,
+                        handlerExecutor,
+                        grpcServer);
+        // Register the startup-audit gauge AFTER server construction so the gauge reads the
+        // server's volatile field (rather than capturing a constant). If the audit later
+        // becomes periodic this same field can be refreshed.
+        Gauge.builder(
+                        "onde.metadata.active_set.gap_count",
+                        server,
+                        s -> (double) s.activeSetMetadataGapCount)
+                .description(
+                        "Events scanned at startup that lack active-set metadata. Non-zero"
+                                + " indicates a provenance gap — verifier will flag those events.")
+                .tag("node_id", config.nodeId())
+                .register(meterRegistry);
+        if (initialGapCount > 0) {
+            System.err.printf(
+                    "[startup-audit] %d of last %d events have no active-set metadata. These"
+                            + " events are durable but their provenance cannot be reconstructed"
+                            + " for proof generation.%n",
+                    initialGapCount, STARTUP_AUDIT_MAX_EVENTS);
+        }
+        return server;
     }
 
     /** The multi-backup replication manager wired into this server, or {@code null}. */
@@ -285,6 +427,29 @@ public final class OndeNodeServer implements AutoCloseable {
     /** The read cache backing this server's pull handler. */
     public ReadCache readCache() {
         return readCache;
+    }
+
+    /** Node-health state — exposed so callers can wire metrics or react to demotion. */
+    public NodeHealthState nodeHealth() {
+        return nodeHealth;
+    }
+
+    /** Disk-space guard polling the data directory. */
+    public DiskSpaceGuard diskSpaceGuard() {
+        return diskSpaceGuard;
+    }
+
+    /**
+     * Server-owned MeterRegistry — exposes the startup-audit gauge and disk-guard gauges to tests
+     * and operators. Created with a fresh {@link SimpleMeterRegistry} per server.
+     */
+    public MeterRegistry meterRegistry() {
+        return meterRegistry;
+    }
+
+    /** Most recent startup-audit gap count. */
+    public int activeSetMetadataGapCount() {
+        return activeSetMetadataGapCount;
     }
 
     /** Bound port, useful when {@code port=0} was passed (auto-assign during tests). */
@@ -337,6 +502,20 @@ public final class OndeNodeServer implements AutoCloseable {
         handlerExecutor.shutdown();
         if (!handlerExecutor.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
             handlerExecutor.shutdownNow();
+        }
+
+        // Stop the disk-space guard's polling — its scheduler is owned by us.
+        if (diskSpaceGuard != null) {
+            try {
+                diskSpaceGuard.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("DiskSpaceGuard close failed", e);
+                }
+            }
+        }
+        if (healthScheduler != null) {
+            healthScheduler.shutdownNow();
         }
 
         // Stop the multi-backup manager (if wired) BEFORE the producer — same rationale as

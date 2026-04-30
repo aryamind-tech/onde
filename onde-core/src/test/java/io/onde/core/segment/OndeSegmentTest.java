@@ -71,6 +71,39 @@ class OndeSegmentTest {
     }
 
     @Test
+    void corruptionFiresListener(@TempDir Path tmp) throws IOException {
+        // Gap 4 acceptance: a CRC failure must invoke the CorruptionListener so the node-level
+        // health state can transition to READ_ONLY.
+        Path file = tmp.resolve("seg-listener.ondelog");
+        byte[] body = "payload".getBytes();
+        AtomicReference<String> capturedDetail = new AtomicReference<>();
+        AtomicReference<Throwable> capturedCause = new AtomicReference<>();
+        CorruptionListener listener =
+                (detail, cause) -> {
+                    capturedDetail.set(detail);
+                    capturedCause.set(cause);
+                };
+        try (OndeSegment segment = new OndeSegment(file, 4096, listener)) {
+            long offset = segment.append(body);
+            segment.fsync();
+            try (FileChannel ch =
+                    FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                long target = offset + OndeSegment.LENGTH_FIELD_SIZE + 2;
+                ByteBuffer one = ByteBuffer.allocate(1);
+                ch.read(one, target);
+                byte flipped = (byte) (one.get(0) ^ 0x10);
+                one.clear();
+                one.put(0, flipped);
+                ch.write(one, target);
+                ch.force(true);
+            }
+            assertThrows(CorruptedSegmentException.class, () -> segment.read(offset));
+        }
+        assertTrue(capturedDetail.get() != null && capturedDetail.get().contains("seg-listener"));
+        assertTrue(capturedCause.get() instanceof CorruptedSegmentException);
+    }
+
+    @Test
     void detectsCrcCorruptionOnRead(@TempDir Path tmp) throws IOException {
         Path file = tmp.resolve("seg-crc.ondelog");
         byte[] body = "hello world".getBytes();

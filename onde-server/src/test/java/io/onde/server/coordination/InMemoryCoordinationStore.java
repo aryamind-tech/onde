@@ -23,7 +23,7 @@ import java.util.function.Consumer;
  * <p>{@link #setUnavailable} flips the store into "etcd is down" mode where every read/write throws
  * {@link EtcdUnavailableException} — used to verify the open-on-unavailable policy.
  */
-class InMemoryCoordinationStore implements CoordinationStore {
+public class InMemoryCoordinationStore implements CoordinationStore {
 
     private final Map<String, PrimaryRecord> records = new ConcurrentHashMap<>();
     private final Map<String, List<String>> backups = new ConcurrentHashMap<>();
@@ -37,7 +37,7 @@ class InMemoryCoordinationStore implements CoordinationStore {
             new ConcurrentHashMap<>();
     private final AtomicBoolean unavailable = new AtomicBoolean(false);
 
-    void setUnavailable(boolean unavailable) {
+    public void setUnavailable(boolean unavailable) {
         this.unavailable.set(unavailable);
     }
 

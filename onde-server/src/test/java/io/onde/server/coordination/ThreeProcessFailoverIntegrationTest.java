@@ -171,6 +171,7 @@ class ThreeProcessFailoverIntegrationTest {
                             .detector(backupView)
                             .producerId(PRODUCER_ID)
                             .thisNodeId("node-backup")
+                            .expectedPredecessor("node-primary")
                             .pollInterval(Duration.ofMillis(100))
                             .onPromoted((p, gen) -> backup.promote())
                             .build();

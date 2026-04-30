@@ -242,6 +242,128 @@ class MultiBackupReplicationManagerTest {
     }
 
     @Test
+    @DisplayName("metadata write success increments success counter")
+    void metadataWriteSuccessIsCounted(@TempDir Path tmp) throws Exception {
+        KeyPair kp = new KeyManager().generateKeyPair();
+        int p2 = findFreePort();
+        BackupNodeServer node2 =
+                BackupNodeServer.start(configFor(tmp.resolve("node-2"), "node-2", kp, p2));
+        try (var producer =
+                io.onde.core.producer.ProducerContext.open(
+                        tmp.resolve("node-1"), PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, kp)) {
+            io.onde.server.coordination.InMemoryCoordinationStore coord =
+                    new io.onde.server.coordination.InMemoryCoordinationStore();
+            coord.compareAndSwapActiveSet(
+                    PRODUCER_ID,
+                    0L,
+                    new io.onde.server.coordination.ActiveSet(
+                            1L, "node-1", java.util.List.of("node-2"), 2));
+            io.onde.server.coordination.ActiveSetManager mgr =
+                    io.onde.server.coordination.ActiveSetManager.open(coord, PRODUCER_ID);
+            try (MultiBackupReplicationManager mbrm =
+                    MultiBackupReplicationManager.builder()
+                            .cas(producer.cas())
+                            .producerId(PRODUCER_ID)
+                            .shardId(SHARD_ID)
+                            .activeSetManager(mgr)
+                            .gracePeriod(Duration.ofSeconds(2))
+                            .replicationTimeout(Duration.ofMillis(500))
+                            .build()) {
+                mbrm.addBackup("node-2", "127.0.0.1:" + p2);
+
+                io.onde.core.event.OndeEvent event = producer.writeEvent("payload".getBytes());
+                io.onde.proto.AppendResponse.Durability d = mbrm.replicateToAll(event);
+
+                assertThat(d).isEqualTo(io.onde.proto.AppendResponse.Durability.REGIONAL);
+                assertThat(mbrm.metadataWriteSuccessCount())
+                        .as("happy path increments the success counter")
+                        .isEqualTo(1L);
+                assertThat(mbrm.metadataWriteFailureCount()).isZero();
+                assertThat(producer.cas().getActiveSetMetadata(event.hash()))
+                        .as("metadata persisted")
+                        .isPresent();
+            }
+        } finally {
+            node2.close();
+        }
+    }
+
+    @Test
+    @DisplayName(
+            "metadata write failure increments failure counter and surfaces, write still commits")
+    void metadataWriteFailureIsObservable(@TempDir Path tmp) throws Exception {
+        KeyPair kp = new KeyManager().generateKeyPair();
+        int p2 = findFreePort();
+        BackupNodeServer node2 =
+                BackupNodeServer.start(configFor(tmp.resolve("node-2"), "node-2", kp, p2));
+        try (var producer =
+                io.onde.core.producer.ProducerContext.open(
+                        tmp.resolve("node-1"), PRODUCER_ID, SHARD_ID, SEGMENT_SIZE, kp)) {
+            // Subclass CasStore so putActiveSetMetadata throws while everything else delegates.
+            // Pointed at a SEPARATE RocksDB dir so it doesn't conflict with the producer's
+            // cas (the producer writes events and head pointers there; this throwing cas only
+            // serves MBRM's metadata write).
+            io.onde.core.cas.CasStore throwingCas =
+                    new io.onde.core.cas.CasStore(tmp.resolve("throwing-cas")) {
+                        @Override
+                        public void putActiveSetMetadata(
+                                io.onde.core.event.EventHash eventHash,
+                                io.onde.core.cas.proto.ActiveSetMetadata metadata) {
+                            throw new RuntimeException("simulated metadata write failure");
+                        }
+                    };
+            try {
+                io.onde.server.coordination.InMemoryCoordinationStore coord =
+                        new io.onde.server.coordination.InMemoryCoordinationStore();
+                coord.compareAndSwapActiveSet(
+                        PRODUCER_ID,
+                        0L,
+                        new io.onde.server.coordination.ActiveSet(
+                                1L, "node-1", java.util.List.of("node-2"), 2));
+                io.onde.server.coordination.ActiveSetManager mgr =
+                        io.onde.server.coordination.ActiveSetManager.open(coord, PRODUCER_ID);
+
+                try (MultiBackupReplicationManager mbrm =
+                        MultiBackupReplicationManager.builder()
+                                .cas(throwingCas)
+                                .producerId(PRODUCER_ID)
+                                .shardId(SHARD_ID)
+                                .activeSetManager(mgr)
+                                .gracePeriod(Duration.ofSeconds(2))
+                                .replicationTimeout(Duration.ofMillis(500))
+                                .build()) {
+                    mbrm.addBackup("node-2", "127.0.0.1:" + p2);
+
+                    io.onde.core.event.OndeEvent event = producer.writeEvent("payload".getBytes());
+
+                    // The replicate-to-all call must NOT throw. Provenance failure is observable
+                    // via metric, but the event is durable on segment + replicated to backup.
+                    io.onde.proto.AppendResponse.Durability d = mbrm.replicateToAll(event);
+
+                    assertThat(d).isEqualTo(io.onde.proto.AppendResponse.Durability.REGIONAL);
+                    assertThat(mbrm.metadataWriteFailureCount())
+                            .as("failure counter incremented")
+                            .isEqualTo(1L);
+                    assertThat(mbrm.metadataWriteSuccessCount()).isZero();
+
+                    // Chain still verifies — provenance gap does not break I2 (no chain break
+                    // after ack). The producer's chain has the event and its hash links.
+                    long n = 0;
+                    for (var it = producer.events(); it.hasNext(); ) {
+                        it.next();
+                        n++;
+                    }
+                    assertThat(n).isEqualTo(1L);
+                }
+            } finally {
+                throwingCas.close();
+            }
+        } finally {
+            node2.close();
+        }
+    }
+
+    @Test
     @DisplayName("zero backups configured → first write throws UNAVAILABLE (no quorum trick)")
     void zeroBackupsRefusesWrites(@TempDir Path tmp) throws Exception {
         KeyPair kp = new KeyManager().generateKeyPair();

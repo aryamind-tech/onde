@@ -200,4 +200,57 @@ class HybridLogicalClockTest {
         assertTrue(second > peek);
         assertEquals(second, clock.current());
     }
+
+    @Test
+    void clockSkewGaugeTracksPhysicalDelta() {
+        // Pin wall to 1000ms; the HLC's physical component will match initially, then we
+        // burn the logical counter through 65 536 calls forcing the physical to roll forward
+        // by one ms. After that, lastClockSkewNanos should report (1001 - 1000) * 1e6 = 1e6 ns.
+        AtomicLong wall = new AtomicLong(1_000L);
+        HybridLogicalClock clock = new HybridLogicalClock(0L, wall::get);
+        clock.now();
+        // Physical == wall here, so skew is 0.
+        assertEquals(0L, clock.lastClockSkewNanos());
+
+        // Drive the logical counter to overflow — 65 536 more calls all in the same wall
+        // millisecond. The physical component will tick to 1001 mid-burst.
+        for (int i = 0; i < HybridLogicalClock.MAX_LOGICAL + 1; i++) {
+            clock.now();
+        }
+        // After overflow the HLC physical is at least 1001; wall is still 1000; skew >= 1ms.
+        assertTrue(
+                clock.lastClockSkewNanos() >= 1_000_000L,
+                () -> "expected skew >= 1ms; got " + clock.lastClockSkewNanos() + "ns");
+    }
+
+    @Test
+    void backwardJumpCounterIncrements() {
+        // Step the wall forward, then back, then back again, then forward — only the two
+        // backward steps should each add one to the counter. Re-reads of the same wall don't
+        // re-trigger.
+        AtomicLong wall = new AtomicLong(2_000L);
+        HybridLogicalClock clock = new HybridLogicalClock(0L, wall::get);
+        clock.now();
+        assertEquals(0L, clock.backwardJumpCount());
+
+        wall.set(3_000L); // forward — no jump
+        clock.now();
+        assertEquals(0L, clock.backwardJumpCount());
+
+        wall.set(2_500L); // backward — +1
+        clock.now();
+        assertEquals(1L, clock.backwardJumpCount());
+
+        wall.set(2_500L); // same — no re-trigger
+        clock.now();
+        assertEquals(1L, clock.backwardJumpCount());
+
+        wall.set(2_000L); // backward again — +1
+        clock.now();
+        assertEquals(2L, clock.backwardJumpCount());
+
+        wall.set(4_000L); // forward — no jump
+        clock.now();
+        assertEquals(2L, clock.backwardJumpCount());
+    }
 }

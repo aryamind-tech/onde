@@ -116,19 +116,36 @@ message PullResponse {
 // Heartbeat (Phi Accrual)
 // -----------------------------------------------------------------------------
 
+// Health mode advertised by the heartbeating node (prompt 02.08, T3 fault model).
+// Mirrors io.onde.server.health.NodeHealthState.Mode. Backward-compatible: the default
+// value (UNSPECIFIED) is what older senders implicitly emit, and receivers treat it
+// identically to OPERATIONAL.
+enum NodeHealthMode {
+    NODE_HEALTH_UNSPECIFIED = 0;
+    NODE_HEALTH_OPERATIONAL = 1;
+    NODE_HEALTH_READ_ONLY   = 2;
+    NODE_HEALTH_FAILED      = 3;
+}
+
 message HeartbeatRequest {
-    string node_id = 1;
-    int64  hlc     = 2;
+    string         node_id      = 1;
+    int64          hlc          = 2;
+    NodeHealthMode health_mode  = 3;
 }
 
 message HeartbeatResponse {
-    int64 server_hlc = 1;
+    int64          server_hlc          = 1;
+    NodeHealthMode server_health_mode  = 2;
 }
 
 // -----------------------------------------------------------------------------
 // OndeEvent on the wire — mirrors io.onde.core.event.OndeEvent.
 // -----------------------------------------------------------------------------
 
+// .owp persisted — DO NOT renumber, DO NOT reuse field numbers. This message is
+// embedded verbatim in archived .owp witness files (week 5), so a field-number
+// change breaks every archive ever produced as well as the gRPC wire protocol.
+// See docs/proto-evolution.md for the .owp-persisted contract.
 message OndeEventProto {
     bytes hash                       = 1;  // 32 bytes
     bytes parent_hash                = 2;  // 32 bytes
@@ -138,4 +155,11 @@ message OndeEventProto {
     bytes signature                  = 6;
     repeated bytes intended_after    = 7;  // 32 bytes per entry
     bytes producer_key_fingerprint   = 8;  // 32 bytes — see HashComputer preimage layout
+
+    // Reserved range for explicit future use. Numbers ≥ 16 use 2-byte varint
+    // encoding (more expensive on the wire), but this range is large enough to
+    // accommodate years of additions without ever risking a field-number
+    // collision with persisted .owp files. Fields 9–99 stay available for
+    // near-term additions; the 100–127 reservation is the immutable guard.
+    reserved 100 to 127;
 }

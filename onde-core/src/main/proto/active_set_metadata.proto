@@ -19,9 +19,16 @@ option java_package = "io.onde.core.cas.proto";
 option java_multiple_files = true;
 option java_outer_classname = "ActiveSetMetadataProto";
 
+// .owp persisted — DO NOT renumber, DO NOT reuse field numbers. This message is
+// embedded per-event in .owp witness files (week 5, invariant I-AS-4) so a
+// field-number change breaks every previously-produced witness. See
+// docs/proto-evolution.md.
 message ActiveSetMetadata {
     int64           active_set_generation = 1;  // matches ActiveSetRecord.generation
     string          primary_node_id       = 2;
     repeated string backup_node_ids       = 3;
     uint32          min_replicas          = 4;
+
+    // Reserved range for explicit future use; see OndeEventProto for rationale.
+    reserved 100 to 127;
 }

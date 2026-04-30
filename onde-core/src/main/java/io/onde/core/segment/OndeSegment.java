@@ -81,6 +81,7 @@ public final class OndeSegment implements AutoCloseable {
     private final MappedByteBuffer buffer;
     private final SegmentHeader header;
     private final AtomicLong writePosition;
+    private final CorruptionListener corruptionListener;
     private volatile boolean closed;
 
     /**
@@ -93,7 +94,19 @@ public final class OndeSegment implements AutoCloseable {
      * append.
      */
     public OndeSegment(Path file, long maxSizeBytes) throws IOException {
+        this(file, maxSizeBytes, CorruptionListener.NONE);
+    }
+
+    /**
+     * Variant accepting a {@link CorruptionListener} that fires on first detection of
+     * non-recoverable corruption (failed CRC, header magic mismatch, etc.). The listener runs
+     * synchronously inside {@link #read} — implementations must be fast and side-effect-only.
+     */
+    public OndeSegment(Path file, long maxSizeBytes, CorruptionListener corruptionListener)
+            throws IOException {
         Objects.requireNonNull(file, "file");
+        this.corruptionListener =
+                corruptionListener == null ? CorruptionListener.NONE : corruptionListener;
         if (maxSizeBytes <= SegmentHeader.SIZE + RECORD_OVERHEAD) {
             throw new IllegalArgumentException(
                     "maxSizeBytes "
@@ -216,10 +229,20 @@ public final class OndeSegment implements AutoCloseable {
         int storedCrc = buffer.getInt(intOffset + LENGTH_FIELD_SIZE + length);
         int actualCrc = computeCrc(data);
         if (storedCrc != actualCrc) {
-            throw new CorruptedSegmentException(
-                    String.format(
-                            "CRC32 mismatch at offset %d: stored=0x%08X actual=0x%08X",
-                            offset, storedCrc, actualCrc));
+            CorruptedSegmentException ex =
+                    new CorruptedSegmentException(
+                            String.format(
+                                    "CRC32 mismatch at offset %d: stored=0x%08X actual=0x%08X",
+                                    offset, storedCrc, actualCrc));
+            // Fire the listener BEFORE throwing so the node-level health state transitions
+            // even if the caller swallows the exception. Listener is best-effort — its own
+            // exceptions must not mask the corruption error.
+            try {
+                corruptionListener.onCorruption("segment " + file + " offset " + offset, ex);
+            } catch (RuntimeException ignored) {
+                // listener errors must not mask the original corruption
+            }
+            throw ex;
         }
         return data;
     }

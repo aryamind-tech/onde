@@ -7,14 +7,19 @@ package io.onde.server.detection;
 import io.grpc.Deadline;
 import io.grpc.ManagedChannel;
 import io.onde.proto.HeartbeatRequest;
+import io.onde.proto.HeartbeatResponse;
+import io.onde.proto.NodeHealthMode;
 import io.onde.proto.OndeNodeServiceGrpc;
+import io.onde.server.health.NodeHealthState;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * Periodic outbound heartbeat task — sends a unary {@code Heartbeat} RPC to a remote node and
@@ -46,9 +51,18 @@ public final class HeartbeatService implements AutoCloseable {
     private final Duration interval;
     private final Duration rpcDeadline;
     private final LongSupplier hlcSupplier;
+    private final Supplier<NodeHealthState.Mode> healthSupplier;
     private final ScheduledExecutorService scheduler;
     private final boolean ownsScheduler;
     private final Runnable onSuccessHook;
+
+    /**
+     * Most recent peer-side health mode reported in a {@link HeartbeatResponse} (prompt 02.08).
+     * Defaults to {@link NodeHealthState.Mode#OPERATIONAL} until the first response lands;
+     * stale-reads are acceptable here — the metric updates on the next successful heartbeat.
+     */
+    private final AtomicReference<NodeHealthState.Mode> peerHealth =
+            new AtomicReference<>(NodeHealthState.Mode.OPERATIONAL);
 
     private ScheduledFuture<?> task;
     private volatile boolean closed;
@@ -64,6 +78,7 @@ public final class HeartbeatService implements AutoCloseable {
             Duration interval,
             Duration rpcDeadline,
             LongSupplier hlcSupplier,
+            Supplier<NodeHealthState.Mode> healthSupplier,
             ScheduledExecutorService scheduler,
             boolean ownsScheduler,
             Runnable onSuccessHook) {
@@ -73,6 +88,8 @@ public final class HeartbeatService implements AutoCloseable {
         this.interval = interval;
         this.rpcDeadline = rpcDeadline;
         this.hlcSupplier = hlcSupplier;
+        this.healthSupplier =
+                healthSupplier != null ? healthSupplier : () -> NodeHealthState.Mode.OPERATIONAL;
         this.scheduler = scheduler;
         this.ownsScheduler = ownsScheduler;
         this.onSuccessHook = onSuccessHook != null ? onSuccessHook : () -> {};
@@ -96,20 +113,52 @@ public final class HeartbeatService implements AutoCloseable {
             return;
         }
         long hlc = hlcSupplier.getAsLong();
-        HeartbeatRequest req = HeartbeatRequest.newBuilder().setNodeId(nodeId).setHlc(hlc).build();
+        HeartbeatRequest req =
+                HeartbeatRequest.newBuilder()
+                        .setNodeId(nodeId)
+                        .setHlc(hlc)
+                        .setHealthMode(toProto(healthSupplier.get()))
+                        .build();
         // Single synchronous round-trip on the scheduler thread. With virtual threads on the
         // server side and a 100ms interval, this completes in well under interval. Failures
         // are deliberately silent — the growing gap drives phi up, which is the whole point
         // of Phi Accrual.
         try {
-            stub.withDeadline(Deadline.after(rpcDeadline.toMillis(), TimeUnit.MILLISECONDS))
-                    .heartbeat(req)
-                    .get(rpcDeadline.toMillis(), TimeUnit.MILLISECONDS);
+            HeartbeatResponse response =
+                    stub.withDeadline(Deadline.after(rpcDeadline.toMillis(), TimeUnit.MILLISECONDS))
+                            .heartbeat(req)
+                            .get(rpcDeadline.toMillis(), TimeUnit.MILLISECONDS);
             detector.recordHeartbeat();
+            peerHealth.set(fromProto(response.getServerHealthMode()));
             onSuccessHook.run();
         } catch (Throwable ignored) {
             // Heartbeat failed (timeout, channel down, peer error). Do not record.
         }
+    }
+
+    /** Most recent peer-side health mode (prompt 02.08, Gap 4). */
+    public NodeHealthState.Mode peerHealthMode() {
+        return peerHealth.get();
+    }
+
+    private static NodeHealthMode toProto(NodeHealthState.Mode mode) {
+        return switch (mode) {
+            case OPERATIONAL -> NodeHealthMode.NODE_HEALTH_OPERATIONAL;
+            case READ_ONLY -> NodeHealthMode.NODE_HEALTH_READ_ONLY;
+            case FAILED -> NodeHealthMode.NODE_HEALTH_FAILED;
+        };
+    }
+
+    private static NodeHealthState.Mode fromProto(NodeHealthMode mode) {
+        return switch (mode) {
+                // UNSPECIFIED preserves backwards compatibility — older senders predate the field
+                // and we treat their absent value as OPERATIONAL.
+            case NODE_HEALTH_UNSPECIFIED, NODE_HEALTH_OPERATIONAL ->
+                    NodeHealthState.Mode.OPERATIONAL;
+            case NODE_HEALTH_READ_ONLY -> NodeHealthState.Mode.READ_ONLY;
+            case NODE_HEALTH_FAILED -> NodeHealthState.Mode.FAILED;
+            default -> NodeHealthState.Mode.OPERATIONAL;
+        };
     }
 
     @Override
@@ -131,6 +180,7 @@ public final class HeartbeatService implements AutoCloseable {
         private Duration interval = DEFAULT_INTERVAL;
         private Duration rpcDeadline = DEFAULT_RPC_DEADLINE;
         private LongSupplier hlcSupplier = System::currentTimeMillis;
+        private Supplier<NodeHealthState.Mode> healthSupplier;
         private ScheduledExecutorService scheduler;
         private Runnable onSuccessHook;
 
@@ -150,17 +200,28 @@ public final class HeartbeatService implements AutoCloseable {
         }
 
         public Builder interval(Duration interval) {
-            this.interval = interval;
+            this.interval = io.onde.server.ConfigValidation.requirePositive(interval, "interval");
             return this;
         }
 
         public Builder rpcDeadline(Duration deadline) {
-            this.rpcDeadline = deadline;
+            this.rpcDeadline =
+                    io.onde.server.ConfigValidation.requirePositive(deadline, "rpcDeadline");
             return this;
         }
 
         public Builder hlcSupplier(LongSupplier hlcSupplier) {
             this.hlcSupplier = hlcSupplier;
+            return this;
+        }
+
+        /**
+         * Supply the local node's current {@link NodeHealthState.Mode} so it can be stamped into
+         * outbound heartbeats (prompt 02.08, Gap 4). Optional — defaults to {@link
+         * NodeHealthState.Mode#OPERATIONAL} which mirrors pre-02.08 behaviour.
+         */
+        public Builder healthSupplier(Supplier<NodeHealthState.Mode> healthSupplier) {
+            this.healthSupplier = healthSupplier;
             return this;
         }
 
@@ -196,6 +257,7 @@ public final class HeartbeatService implements AutoCloseable {
                     interval,
                     rpcDeadline,
                     hlcSupplier,
+                    healthSupplier,
                     sched,
                     owns,
                     onSuccessHook);

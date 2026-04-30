@@ -6,8 +6,13 @@ package io.onde.server;
 
 import io.grpc.Server;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.onde.core.producer.ProducerContext;
 import io.onde.core.time.HybridLogicalClock;
+import io.onde.server.health.DiskSpaceGuard;
+import io.onde.server.health.NodeHealthState;
 import io.onde.server.read.PullHandler;
 import io.onde.server.read.ReadCache;
 import java.io.IOException;
@@ -15,6 +20,7 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -42,6 +48,10 @@ public final class BackupNodeServer implements AutoCloseable {
     private final HybridLogicalClock clock;
     private final BackupNodeServiceImpl service;
     private final ReadCache readCache;
+    private final NodeHealthState nodeHealth;
+    private final DiskSpaceGuard diskSpaceGuard;
+    private final ScheduledExecutorService healthScheduler;
+    private final MeterRegistry meterRegistry;
     private final ExecutorService handlerExecutor;
     private final Server grpcServer;
     private volatile boolean closed;
@@ -52,6 +62,10 @@ public final class BackupNodeServer implements AutoCloseable {
             HybridLogicalClock clock,
             BackupNodeServiceImpl service,
             ReadCache readCache,
+            NodeHealthState nodeHealth,
+            DiskSpaceGuard diskSpaceGuard,
+            ScheduledExecutorService healthScheduler,
+            MeterRegistry meterRegistry,
             ExecutorService handlerExecutor,
             Server grpcServer) {
         this.config = config;
@@ -59,6 +73,10 @@ public final class BackupNodeServer implements AutoCloseable {
         this.clock = clock;
         this.service = service;
         this.readCache = readCache;
+        this.nodeHealth = nodeHealth;
+        this.diskSpaceGuard = diskSpaceGuard;
+        this.healthScheduler = healthScheduler;
+        this.meterRegistry = meterRegistry;
         this.handlerExecutor = handlerExecutor;
         this.grpcServer = grpcServer;
     }
@@ -97,15 +115,20 @@ public final class BackupNodeServer implements AutoCloseable {
                             + " for the mTLS prompt");
         }
 
-        // Same producer wiring as the primary — but the gRPC layer above will only feed it
-        // events via appendReplicatedEvent, never via writeEvent.
+        // Operational guards (prompt 02.10, Gap A) — created BEFORE the producer so the
+        // corruption listener flows through to every OndeSegment opened by the follower. This
+        // mirrors OndeNodeServer.start so backups have parity with primaries.
+        NodeHealthState nodeHealth = new NodeHealthState();
         ProducerContext follower =
                 ProducerContext.open(
                         config.dataDir(),
                         config.producerId(),
                         config.shardId(),
                         config.segmentSize(),
-                        config.keyPair());
+                        config.keyPair(),
+                        ProducerContext.DEFAULT_FSYNC_MODE,
+                        ProducerContext.DEFAULT_BATCH_SIZE,
+                        nodeHealth.asCorruptionListener());
 
         HybridLogicalClock clock = new HybridLogicalClock();
         // Reads served by the backup (post-promotion) go through the same read cache as the
@@ -115,8 +138,42 @@ public final class BackupNodeServer implements AutoCloseable {
                 ReadCache.create(
                         follower.segments(), follower.cas(), config.producerId(), config.shardId());
         PullHandler pullHandler = new PullHandler(follower, readCache);
+
+        ScheduledExecutorService healthScheduler =
+                Executors.newSingleThreadScheduledExecutor(
+                        r -> {
+                            Thread t = new Thread(r, "onde-backup-health-" + config.nodeId());
+                            t.setDaemon(true);
+                            return t;
+                        });
+        DiskSpaceGuard diskSpaceGuard =
+                DiskSpaceGuard.create(
+                                config.dataDir(),
+                                DiskSpaceGuard.DEFAULT_CHECK_INTERVAL,
+                                healthScheduler)
+                        .start();
+
+        MeterRegistry meterRegistry = new SimpleMeterRegistry();
+        diskSpaceGuard.registerMetrics(meterRegistry, config.nodeId());
+        nodeHealth.registerMetrics(meterRegistry, config.nodeId());
+        registerHlcMetrics(meterRegistry, clock, config.nodeId());
+
         BackupNodeServiceImpl service =
-                new BackupNodeServiceImpl(follower, clock, config.nodeId(), pullHandler);
+                new BackupNodeServiceImpl(
+                        follower, clock, config.nodeId(), pullHandler, diskSpaceGuard, nodeHealth);
+        // Hash-mismatch counter (prompt 02.10, Gap D) — pulled from the service's atomic so
+        // the metric reads the live value without coupling the service to Micrometer.
+        Gauge.builder(
+                        "onde.replication.hash_mismatch.count",
+                        service,
+                        s -> (double) s.replicationHashMismatchCount())
+                .description(
+                        "Events received via replication whose wire-stamped hash did not match"
+                                + " the recomputed preimage hash. Network corruption or malicious"
+                                + " producer suspected when non-zero.")
+                .tag("node_id", config.nodeId())
+                .register(meterRegistry);
+
         ExecutorService handlerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
         Server grpcServer;
@@ -130,6 +187,12 @@ public final class BackupNodeServer implements AutoCloseable {
         } catch (IOException | RuntimeException e) {
             handlerExecutor.shutdownNow();
             try {
+                diskSpaceGuard.close();
+            } catch (RuntimeException ignored) {
+                // best-effort during a failure-cleanup path
+            }
+            healthScheduler.shutdownNow();
+            try {
                 follower.close();
             } catch (IOException closeFail) {
                 e.addSuppressed(closeFail);
@@ -137,12 +200,64 @@ public final class BackupNodeServer implements AutoCloseable {
             throw e;
         }
         return new BackupNodeServer(
-                config, follower, clock, service, readCache, handlerExecutor, grpcServer);
+                config,
+                follower,
+                clock,
+                service,
+                readCache,
+                nodeHealth,
+                diskSpaceGuard,
+                healthScheduler,
+                meterRegistry,
+                handlerExecutor,
+                grpcServer);
+    }
+
+    /** Backup-side node-health state. */
+    public NodeHealthState nodeHealth() {
+        return nodeHealth;
+    }
+
+    /** Backup-side disk-space guard. */
+    public DiskSpaceGuard diskSpaceGuard() {
+        return diskSpaceGuard;
+    }
+
+    /** Backup-side meter registry — exposes disk + node-health + hash-mismatch metrics. */
+    public MeterRegistry meterRegistry() {
+        return meterRegistry;
     }
 
     /** The read cache backing this backup's pull handler (used post-promotion). */
     public ReadCache readCache() {
         return readCache;
+    }
+
+    /**
+     * Register {@code onde.hlc.physical_skew_nanos} and {@code onde.hlc.backward_jump_count} on
+     * {@code registry} so operators see HLC anomalies (NTP corrections, drift) for this node.
+     * Shared between primary and backup servers; package-private so {@link OndeNodeServer} can call
+     * the same helper.
+     */
+    static void registerHlcMetrics(
+            MeterRegistry registry, HybridLogicalClock clock, String nodeId) {
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(clock, "clock");
+        Objects.requireNonNull(nodeId, "nodeId");
+        Gauge.builder("onde.hlc.physical_skew_nanos", clock, c -> (double) c.lastClockSkewNanos())
+                .description(
+                        "Most recent (HLC physical millis - wall millis) * 1e6, in nanoseconds."
+                                + " Persistently large positive values mean wall-clock is drifting"
+                                + " slow against the HLC.")
+                .tag("node_id", nodeId)
+                .register(registry);
+        Gauge.builder("onde.hlc.backward_jump_count", clock, c -> (double) c.backwardJumpCount())
+                .description(
+                        "Wall-clock backward jumps observed by the HLC. Each NTP step-correction"
+                                + " or VM live-migration that lands us in the past increments this"
+                                + " counter once.")
+                .tag("node_id", nodeId)
+                .register(registry);
     }
 
     public int port() {
@@ -184,6 +299,18 @@ public final class BackupNodeServer implements AutoCloseable {
         handlerExecutor.shutdown();
         if (!handlerExecutor.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
             handlerExecutor.shutdownNow();
+        }
+        if (diskSpaceGuard != null) {
+            try {
+                diskSpaceGuard.close();
+            } catch (RuntimeException e) {
+                if (firstFailure == null) {
+                    firstFailure = new IOException("DiskSpaceGuard close failed", e);
+                }
+            }
+        }
+        if (healthScheduler != null) {
+            healthScheduler.shutdownNow();
         }
         if (readCache != null) {
             try {

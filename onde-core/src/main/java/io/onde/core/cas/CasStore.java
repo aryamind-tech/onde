@@ -53,7 +53,7 @@ import org.rocksdb.WriteOptions;
  * per-write. Call {@link #flush()} to establish a durability barrier (fsyncs the WAL and flushes
  * memtables).
  */
-public final class CasStore implements AutoCloseable {
+public class CasStore implements AutoCloseable {
 
     static {
         // Loads the bundled native shared library once per JVM. Idempotent.

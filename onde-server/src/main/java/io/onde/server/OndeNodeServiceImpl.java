@@ -7,6 +7,7 @@ package io.onde.server;
 import com.google.protobuf.ByteString;
 import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
+import io.onde.core.cas.CasStoreException;
 import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
 import io.onde.core.producer.ProducerContext;
@@ -16,13 +17,19 @@ import io.onde.proto.AppendRequest;
 import io.onde.proto.AppendResponse;
 import io.onde.proto.HeartbeatRequest;
 import io.onde.proto.HeartbeatResponse;
+import io.onde.proto.NodeHealthMode;
 import io.onde.proto.OndeEventProto;
 import io.onde.proto.OndeNodeServiceGrpc;
 import io.onde.proto.PullRequest;
 import io.onde.proto.PullResponse;
 import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
+import io.onde.server.coordination.ActiveSetMembershipCheck;
 import io.onde.server.coordination.PrimarySelfCheck;
+import io.onde.server.health.DiskFullException;
+import io.onde.server.health.DiskSpaceGuard;
+import io.onde.server.health.NodeHealthState;
+import io.onde.server.health.NodeNotWritableException;
 import io.onde.server.read.PullHandler;
 import io.onde.server.replication.GracePeriodManager;
 import io.onde.server.replication.MultiBackupReplicationManager;
@@ -71,6 +78,9 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
     private final GracePeriodManager gracePeriod;
     private final MultiBackupReplicationManager multiBackup;
     private final PrimarySelfCheck selfCheck;
+    private final ActiveSetMembershipCheck membershipCheck;
+    private final DiskSpaceGuard diskSpaceGuard;
+    private final NodeHealthState nodeHealth;
     private final Duration replicationTimeout;
     private final PullHandler pullHandler;
 
@@ -129,12 +139,47 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
             PrimarySelfCheck selfCheck,
             Duration replicationTimeout,
             PullHandler pullHandler) {
+        this(
+                producer,
+                clock,
+                replication,
+                gracePeriod,
+                multiBackup,
+                selfCheck,
+                /* membershipCheck */ null,
+                /* diskSpaceGuard */ null,
+                /* nodeHealth */ null,
+                replicationTimeout,
+                pullHandler);
+    }
+
+    /**
+     * Operational-guards constructor — adds the prompt 02.08 guards (active-set membership check,
+     * disk-space guard, node-health state). Each guard is optional; when wired they run in front of
+     * every write in the fixed order: disk → node-health → primary self-check → active-set
+     * membership → producer.writeEvent.
+     */
+    public OndeNodeServiceImpl(
+            ProducerContext producer,
+            HybridLogicalClock clock,
+            ReplicationStreamClient replication,
+            GracePeriodManager gracePeriod,
+            MultiBackupReplicationManager multiBackup,
+            PrimarySelfCheck selfCheck,
+            ActiveSetMembershipCheck membershipCheck,
+            DiskSpaceGuard diskSpaceGuard,
+            NodeHealthState nodeHealth,
+            Duration replicationTimeout,
+            PullHandler pullHandler) {
         this.producer = Objects.requireNonNull(producer, "producer");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.replication = replication;
         this.gracePeriod = gracePeriod;
         this.multiBackup = multiBackup;
         this.selfCheck = selfCheck;
+        this.membershipCheck = membershipCheck;
+        this.diskSpaceGuard = diskSpaceGuard;
+        this.nodeHealth = nodeHealth;
         this.replicationTimeout = Objects.requireNonNull(replicationTimeout, "replicationTimeout");
         this.pullHandler = pullHandler;
     }
@@ -142,18 +187,60 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
     @Override
     public void append(AppendRequest request, StreamObserver<AppendResponse> response) {
         try {
+            // Operational guards run BEFORE any spec-level checks because they reflect
+            // hardware/process health (T3 fault model) — there's no point asking etcd whether
+            // we're still primary if our disk is full or our segments are corrupt.
+            if (diskSpaceGuard != null) {
+                try {
+                    diskSpaceGuard.enforceWritable();
+                } catch (DiskFullException e) {
+                    response.onError(
+                            Status.RESOURCE_EXHAUSTED
+                                    .withDescription(e.getMessage())
+                                    .withCause(e)
+                                    .asRuntimeException());
+                    return;
+                }
+            }
+            if (nodeHealth != null) {
+                try {
+                    nodeHealth.enforceWritable();
+                } catch (NodeNotWritableException e) {
+                    response.onError(
+                            Status.FAILED_PRECONDITION
+                                    .withDescription(e.getMessage())
+                                    .withCause(e)
+                                    .asRuntimeException());
+                    return;
+                }
+            }
             // Fencing token check before doing any work — refuse the write loudly if a newer
             // primary has been elected. Per T29, an etcd outage is treated as "continue on
             // existing generation" rather than freezing the data plane.
             if (selfCheck != null) {
                 PrimarySelfCheck.Outcome outcome = selfCheck.verify();
                 if (outcome == PrimarySelfCheck.Outcome.FENCED) {
+                    String detail = selfCheck.lastFencingDetail();
                     response.onError(
                             Status.FAILED_PRECONDITION
                                     .withDescription(
-                                            "primary fenced — newer generation has been elected"
-                                                    + " (T6 §10.2). Refusing write to prevent"
-                                                    + " split-brain.")
+                                            detail.isEmpty()
+                                                    ? "FENCED: primary generation superseded"
+                                                            + " (T6 §10.2)."
+                                                    : detail)
+                                    .asRuntimeException());
+                    return;
+                }
+            }
+            // Active-set membership — runtime guard against a reconfiguration that excluded
+            // this node (prompt 02.07b, invariant I-AS-3). Reads from the in-memory cache
+            // kept fresh by ActiveSetManager's etcd watch; no etcd round-trip on the hot path.
+            if (membershipCheck != null) {
+                ActiveSetMembershipCheck.Outcome outcome = membershipCheck.verify();
+                if (outcome == ActiveSetMembershipCheck.Outcome.FENCED) {
+                    response.onError(
+                            Status.FAILED_PRECONDITION
+                                    .withDescription(membershipCheck.lastFencingDetail())
                                     .asRuntimeException());
                     return;
                 }
@@ -235,10 +322,34 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
                             .setThrottleHint(AppendResponse.WriteThrottleHint.NONE)
                             .build());
             response.onCompleted();
+        } catch (CasStoreException e) {
+            // Storage-layer failure (RocksDB I/O, exhausted FDs, corrupt DB) is unrecoverable
+            // for this node — escalate to FAILED so future appends short-circuit on the
+            // node-health guard and operators see the mode in metrics / heartbeats. Surface
+            // INTERNAL with a descriptive message so the client knows the write didn't land
+            // (prompt 02.10, Gap B).
+            if (nodeHealth != null) {
+                nodeHealth.enterFailed("CasStore failure: " + e.getMessage(), e);
+            }
+            response.onError(
+                    Status.INTERNAL
+                            .withDescription(
+                                    "node entered FAILED mode: storage error: "
+                                            + e.getMessage()
+                                            + " ("
+                                            + e.getClass().getSimpleName()
+                                            + ")")
+                            .withCause(e)
+                            .asRuntimeException());
         } catch (Throwable t) {
             response.onError(
                     Status.INTERNAL
-                            .withDescription("append failed: " + t.getMessage())
+                            .withDescription(
+                                    "append failed: "
+                                            + t.getMessage()
+                                            + " ("
+                                            + t.getClass().getSimpleName()
+                                            + ")")
                             .withCause(t)
                             .asRuntimeException());
         }
@@ -254,7 +365,12 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
         } catch (Throwable t) {
             response.onError(
                     Status.INTERNAL
-                            .withDescription("pull failed: " + t.getMessage())
+                            .withDescription(
+                                    "pull failed: "
+                                            + t.getMessage()
+                                            + " ("
+                                            + t.getClass().getSimpleName()
+                                            + ")")
                             .withCause(t)
                             .asRuntimeException());
         }
@@ -307,15 +423,39 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
         try {
             clock.update(request.getHlc());
             long serverHlc = clock.now();
-            response.onNext(HeartbeatResponse.newBuilder().setServerHlc(serverHlc).build());
+            // Echo our local node-health mode back to the peer (prompt 02.08, Gap 4) so the
+            // peer can surface it via metrics. Backwards compatible — older receivers ignore
+            // unknown fields.
+            NodeHealthMode mode = healthModeProto();
+            response.onNext(
+                    HeartbeatResponse.newBuilder()
+                            .setServerHlc(serverHlc)
+                            .setServerHealthMode(mode)
+                            .build());
             response.onCompleted();
         } catch (Throwable t) {
             response.onError(
                     Status.INTERNAL
-                            .withDescription("heartbeat failed: " + t.getMessage())
+                            .withDescription(
+                                    "heartbeat failed: "
+                                            + t.getMessage()
+                                            + " ("
+                                            + t.getClass().getSimpleName()
+                                            + ")")
                             .withCause(t)
                             .asRuntimeException());
         }
+    }
+
+    private NodeHealthMode healthModeProto() {
+        if (nodeHealth == null) {
+            return NodeHealthMode.NODE_HEALTH_OPERATIONAL;
+        }
+        return switch (nodeHealth.current()) {
+            case OPERATIONAL -> NodeHealthMode.NODE_HEALTH_OPERATIONAL;
+            case READ_ONLY -> NodeHealthMode.NODE_HEALTH_READ_ONLY;
+            case FAILED -> NodeHealthMode.NODE_HEALTH_FAILED;
+        };
     }
 
     @Override

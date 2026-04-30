@@ -48,6 +48,13 @@ public final class PrimarySelfCheck {
     private final TimeSource clock;
     private final AtomicReference<CachedResult> cache = new AtomicReference<>(null);
 
+    /**
+     * Operator-actionable detail describing the most recent {@link Outcome#FENCED} result. Empty
+     * string when the last outcome was OK or ETCD_UNAVAILABLE. Updated atomically with the cache so
+     * {@code verify()} → {@code lastFencingDetail()} reads are always consistent.
+     */
+    private final AtomicReference<String> lastFencingDetail = new AtomicReference<>("");
+
     public static PrimarySelfCheck create(
             CoordinationStore coordinator,
             String producerId,
@@ -99,12 +106,14 @@ public final class PrimarySelfCheck {
             return cached.outcome;
         }
         Outcome outcome;
+        String detail = "";
         try {
             Optional<PrimaryRecord> current = coordinator.getCurrentPrimary(producerId);
             if (current.isEmpty()) {
                 // No record yet — caller should have claimed primary on startup; if we got
                 // here without a record, treat as fenced rather than silently proceeding.
                 outcome = Outcome.FENCED;
+                detail = formatFencingDetail("no PrimaryRecord in etcd", null);
             } else {
                 PrimaryRecord rec = current.get();
                 if (rec.getGeneration() == expectedGeneration
@@ -112,14 +121,50 @@ public final class PrimarySelfCheck {
                     outcome = Outcome.OK;
                 } else {
                     outcome = Outcome.FENCED;
+                    detail = formatFencingDetail("primary generation superseded", rec);
                 }
             }
         } catch (EtcdUnavailableException e) {
             // T29: continue on existing generation — never block the data plane on etcd.
             outcome = Outcome.ETCD_UNAVAILABLE;
         }
+        lastFencingDetail.set(outcome == Outcome.FENCED ? detail : "");
         cache.set(new CachedResult(outcome, now.plus(cacheTtl)));
         return outcome;
+    }
+
+    /**
+     * Operator-actionable description of the most recent {@link Outcome#FENCED} result. Format:
+     * {@code "FENCED: <reason>. Observed: <state>. Expected: <state>. Action: <cmd>."} Returns the
+     * empty string if the most recent {@link #verify()} did not return FENCED.
+     */
+    public String lastFencingDetail() {
+        return lastFencingDetail.get();
+    }
+
+    private String formatFencingDetail(String reason, PrimaryRecord observed) {
+        StringBuilder observedDescription = new StringBuilder();
+        if (observed == null) {
+            observedDescription.append("no record");
+        } else {
+            observedDescription
+                    .append("generation=")
+                    .append(observed.getGeneration())
+                    .append(", node=")
+                    .append(observed.getNodeId());
+        }
+        return "FENCED: "
+                + reason
+                + ". Observed: "
+                + observedDescription
+                + " in etcd. Expected: generation="
+                + expectedGeneration
+                + ", node="
+                + thisNodeId
+                + " (this node). Action: this node must be restarted or re-admitted via"
+                + " 'onde cluster add-backup --node="
+                + thisNodeId
+                + "'.";
     }
 
     /** Drop any cached result so the next {@link #verify()} hits etcd directly. */

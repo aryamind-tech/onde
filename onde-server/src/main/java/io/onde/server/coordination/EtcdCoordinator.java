@@ -17,6 +17,9 @@ import io.etcd.jetcd.op.CmpTarget;
 import io.etcd.jetcd.op.Op;
 import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.watch.WatchEvent;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.onde.proto.coordination.ActiveSetRecord;
 import io.onde.proto.coordination.PrimaryRecord;
 import java.nio.charset.StandardCharsets;
@@ -31,6 +34,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -61,20 +66,137 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
      */
     private final ExecutorService watchDispatcher = Executors.newVirtualThreadPerTaskExecutor();
 
+    /**
+     * Reachability tracking (prompt 02.10, Gap C). Toggled by every synchronous etcd RPC: success
+     * sets {@code etcdReachable=true} and refreshes {@code lastSuccessNanos}; failure (timeout,
+     * connection error, deadline exceeded) sets {@code etcdReachable=false}. Exposed via {@link
+     * #isEtcdReachable()} and {@link #lastSuccessAgeSeconds()} so callers can publish Micrometer
+     * gauges. Initial state is "reachable, age 0" — the first RPC will refresh.
+     */
+    private final AtomicBoolean etcdReachable = new AtomicBoolean(true);
+
+    private final AtomicLong lastSuccessNanos = new AtomicLong(System.nanoTime());
+
     private EtcdCoordinator(Client client, boolean ownsClient, Duration rpcTimeout) {
         this.client = client;
         this.ownsClient = ownsClient;
         this.rpcTimeout = rpcTimeout;
     }
 
+    /** Whether the most recent etcd RPC succeeded. {@code true} until proven otherwise. */
+    public boolean isEtcdReachable() {
+        return etcdReachable.get();
+    }
+
+    /**
+     * Seconds since the most recent successful etcd RPC. Drives the {@code
+     * onde.coordination.etcd.last_success_age_seconds} gauge.
+     */
+    public double lastSuccessAgeSeconds() {
+        long deltaNanos = System.nanoTime() - lastSuccessNanos.get();
+        if (deltaNanos < 0L) {
+            // Monotonic clock should not regress, but guard anyway.
+            deltaNanos = 0L;
+        }
+        return deltaNanos / 1_000_000_000.0;
+    }
+
+    /**
+     * Bind {@code onde.coordination.etcd.reachable} (1=reachable, 0=unreachable) and {@code
+     * onde.coordination.etcd.last_success_age_seconds} on {@code registry} so operators can alert
+     * on partial coordination outages (T29, prompt 02.10 Gap C).
+     */
+    public void registerMetrics(MeterRegistry registry, String nodeId) {
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(nodeId, "nodeId");
+        Tags tags = Tags.of("node_id", nodeId);
+        Gauge.builder(
+                        "onde.coordination.etcd.reachable",
+                        this,
+                        c -> c.isEtcdReachable() ? 1.0 : 0.0)
+                .description(
+                        "1 if the most recent synchronous etcd RPC succeeded, 0 otherwise. Per"
+                                + " T29, an etcd outage doesn't freeze the data plane — but it"
+                                + " stops new joins, ring changes, and primary promotions.")
+                .tags(tags)
+                .register(registry);
+        Gauge.builder(
+                        "onde.coordination.etcd.last_success_age_seconds",
+                        this,
+                        EtcdCoordinator::lastSuccessAgeSeconds)
+                .description(
+                        "Seconds since the last successful synchronous etcd RPC from this node."
+                                + " A growing value with reachable=0 indicates a sustained etcd"
+                                + " partition.")
+                .tags(tags)
+                .register(registry);
+    }
+
+    private void markSuccess() {
+        lastSuccessNanos.set(System.nanoTime());
+        etcdReachable.set(true);
+    }
+
+    private void markFailure() {
+        etcdReachable.set(false);
+    }
+
+    /** Default budget for the startup reachability probe. */
+    private static final Duration STARTUP_PROBE_TIMEOUT = Duration.ofSeconds(5);
+
     /** Connect to a single etcd endpoint, e.g. {@code "http://127.0.0.1:2379"}. */
     public static EtcdCoordinator connect(String endpoint) {
         return connect(endpoint, DEFAULT_RPC_TIMEOUT);
     }
 
+    /**
+     * Connect and synchronously probe the endpoint before returning (prompt 02.10c follow-up —
+     * config audit fix #4). jetcd is lazy: an unreachable or malformed endpoint string would
+     * otherwise surface only on the first failover RPC, possibly hours after process startup. The
+     * probe issues a single GET against a sentinel key to confirm the channel is wired and etcd is
+     * responding, and translates failures into a clear {@link IllegalStateException} that fails the
+     * process at boot rather than silently parking the cluster on the first promotion.
+     *
+     * <p>The probe budget is fixed at {@link #STARTUP_PROBE_TIMEOUT} (5s) — independent of the
+     * per-RPC {@code rpcTimeout} so a deployment with a tight RPC budget still gets a generous
+     * one-shot reachability check at boot.
+     *
+     * @throws IllegalStateException if etcd is unreachable, the endpoint is malformed, or the probe
+     *     fails for any other reason
+     */
     public static EtcdCoordinator connect(String endpoint, Duration rpcTimeout) {
         Objects.requireNonNull(endpoint, "endpoint");
+        io.onde.server.ConfigValidation.requirePositive(rpcTimeout, "rpcTimeout");
         Client c = Client.builder().endpoints(endpoint).build();
+        try {
+            c.getKVClient()
+                    .get(ByteSequence.from("/onde/_probe", StandardCharsets.UTF_8))
+                    .get(STARTUP_PROBE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            c.close();
+            throw new IllegalStateException(
+                    "etcd endpoint "
+                            + endpoint
+                            + " did not respond within "
+                            + STARTUP_PROBE_TIMEOUT.toMillis()
+                            + "ms. Verify the endpoint is reachable and etcd is healthy.",
+                    e);
+        } catch (InterruptedException e) {
+            c.close();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                    "interrupted while probing etcd endpoint " + endpoint, e);
+        } catch (RuntimeException | java.util.concurrent.ExecutionException e) {
+            c.close();
+            throw new IllegalStateException(
+                    "etcd connection to "
+                            + endpoint
+                            + " failed: "
+                            + e.getClass().getSimpleName()
+                            + ": "
+                            + e.getMessage(),
+                    e);
+        }
         return new EtcdCoordinator(c, true, rpcTimeout);
     }
 
@@ -111,6 +233,7 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                                 .Then(Op.put(key, value, PutOption.DEFAULT))
                                 .commit()
                                 .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                markSuccess();
                 return response.isSucceeded();
             }
             Optional<PrimaryRecord> current = readCurrent(kv, key);
@@ -125,11 +248,14 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                             .Then(Op.put(key, value, PutOption.DEFAULT))
                             .commit()
                             .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
             return response.isSucceeded();
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "etcd CAS failed for " + producerId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during etcd CAS", e);
         }
@@ -139,11 +265,16 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
     public Optional<PrimaryRecord> getCurrentPrimary(String producerId) {
         Objects.requireNonNull(producerId, "producerId");
         try {
-            return readCurrent(client.getKVClient(), primaryKey(producerId));
+            Optional<PrimaryRecord> result =
+                    readCurrent(client.getKVClient(), primaryKey(producerId));
+            markSuccess();
+            return result;
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "etcd read failed for " + producerId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during etcd read", e);
         }
@@ -196,6 +327,7 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                                 .commit()
                                 .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
                 if (txn.isSucceeded()) {
+                    markSuccess();
                     return;
                 }
                 // Lost the race; re-read and try again.
@@ -204,9 +336,11 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                     "exhausted CAS retries mutating backup list for " + producerId,
                     new IllegalStateException("16 attempts"));
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "backup-list mutation failed for " + producerId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during backup-list mutation", e);
         }
@@ -248,15 +382,18 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
         try {
             GetResponse response =
                     client.getKVClient().get(key).get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
             if (response.getCount() == 0) {
                 return List.of();
             }
             String json = response.getKvs().get(0).getValue().toString(StandardCharsets.UTF_8);
             return JsonStrings.decodeArray(json);
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "backup list read failed for " + producerId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during backup list read", e);
         }
@@ -323,8 +460,13 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                 byte[] bytes = event.getKeyValue().getValue().getBytes();
                 PrimaryRecord record = PrimaryRecord.parseFrom(bytes);
                 onChange.accept(record);
-            } catch (InvalidProtocolBufferException | RuntimeException ignored) {
-                // ignore corrupt payloads — same rationale as dispatchBackupEvents
+            } catch (InvalidProtocolBufferException | RuntimeException e) {
+                // Log but do not crash the watch dispatcher — same rationale as
+                // dispatchBackupEvents. Visible to operators so a sustained corrupt-payload
+                // stream surfaces here before downstream verifiers flag missing provenance.
+                System.err.println(
+                        "[etcd-dispatch] dropped malformed payload: "
+                                + e.getClass().getSimpleName());
             }
         }
     }
@@ -341,10 +483,13 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
         ByteSequence value = ByteSequence.from(endpoint.getBytes(StandardCharsets.UTF_8));
         try {
             client.getKVClient().put(key, value).get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "registerNodeEndpoint failed for " + nodeId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during registerNodeEndpoint", e);
         }
@@ -357,15 +502,18 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
         try {
             GetResponse response =
                     client.getKVClient().get(key).get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
             if (response.getCount() == 0) {
                 return Optional.empty();
             }
             return Optional.of(
                     response.getKvs().get(0).getValue().toString(StandardCharsets.UTF_8));
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "getNodeEndpoint failed for " + nodeId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during getNodeEndpoint", e);
         }
@@ -382,6 +530,7 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
         try {
             GetResponse response =
                     client.getKVClient().get(key).get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
             if (response.getCount() == 0) {
                 return Optional.empty();
             }
@@ -393,9 +542,11 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                         "corrupt ActiveSetRecord at " + key.toString(StandardCharsets.UTF_8), e);
             }
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "active-set read failed for " + producerId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during active-set read", e);
         }
@@ -430,6 +581,7 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                                 .Then(Op.put(key, value, PutOption.DEFAULT))
                                 .commit()
                                 .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                markSuccess();
                 return response.isSucceeded();
             }
             // CAS path — read the current value, verify generation matches what we expect, then
@@ -446,11 +598,14 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                             .Then(Op.put(key, value, PutOption.DEFAULT))
                             .commit()
                             .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
             return response.isSucceeded();
         } catch (TimeoutException | ExecutionException e) {
+            markFailure();
             throw new EtcdUnavailableException(
                     "active-set CAS failed for " + producerId + ": " + e.getMessage(), e);
         } catch (InterruptedException e) {
+            markFailure();
             Thread.currentThread().interrupt();
             throw new EtcdUnavailableException("interrupted during active-set CAS", e);
         }
@@ -482,8 +637,12 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
                 byte[] bytes = event.getKeyValue().getValue().getBytes();
                 ActiveSet record = ActiveSet.fromProto(ActiveSetRecord.parseFrom(bytes));
                 onChange.accept(record);
-            } catch (InvalidProtocolBufferException | RuntimeException ignored) {
-                // ignore corrupt payloads — same rationale as dispatchBackupEvents
+            } catch (InvalidProtocolBufferException | RuntimeException e) {
+                // Log but do not crash the watch dispatcher — same rationale as
+                // dispatchBackupEvents.
+                System.err.println(
+                        "[etcd-dispatch] dropped malformed payload: "
+                                + e.getClass().getSimpleName());
             }
         }
     }

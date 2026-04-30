@@ -21,11 +21,16 @@ import io.onde.proto.PullRequest;
 import io.onde.proto.PullResponse;
 import io.onde.proto.ReplicateAck;
 import io.onde.proto.ReplicateRequest;
+import io.onde.server.health.DiskFullException;
+import io.onde.server.health.DiskSpaceGuard;
+import io.onde.server.health.NodeHealthState;
+import io.onde.server.health.NodeNotWritableException;
 import io.onde.server.read.PullHandler;
 import io.onde.server.replication.MultiBackupReplicationManager;
 import io.onde.server.replication.WriteUnavailableException;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -55,6 +60,24 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
     private final HybridLogicalClock clock;
     private final String nodeId;
     private final PullHandler pullHandler;
+
+    /**
+     * Optional operational guards (prompt 02.10, Gap A — backup parity with primary). When wired,
+     * every {@code replicate.onNext} runs disk + node-health checks before touching storage. Null
+     * in legacy two-arg/three-arg constructor wirings.
+     */
+    private final DiskSpaceGuard diskSpaceGuard;
+
+    private final NodeHealthState nodeHealth;
+
+    /**
+     * Counts wire-stamped events whose recomputed hash differs from the stored hash (prompt 02.10,
+     * Gap D). Exposed via {@link #replicationHashMismatchCount} so {@link BackupNodeServer} can
+     * register the {@code onde.replication.hash_mismatch.count} gauge without coupling this class
+     * to Micrometer.
+     */
+    private final AtomicLong replicationHashMismatchCount = new AtomicLong();
+
     private final AtomicBoolean promoted = new AtomicBoolean(false);
 
     /**
@@ -77,10 +100,32 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
             HybridLogicalClock clock,
             String nodeId,
             PullHandler pullHandler) {
+        this(follower, clock, nodeId, pullHandler, null, null);
+    }
+
+    /**
+     * Full constructor — accepts the prompt 02.10 operational guards ({@link DiskSpaceGuard},
+     * {@link NodeHealthState}) which gate the {@code replicate} handler before any segment write.
+     * Either guard may be {@code null} for legacy wirings; a null guard is silently skipped.
+     */
+    public BackupNodeServiceImpl(
+            ProducerContext follower,
+            HybridLogicalClock clock,
+            String nodeId,
+            PullHandler pullHandler,
+            DiskSpaceGuard diskSpaceGuard,
+            NodeHealthState nodeHealth) {
         this.follower = Objects.requireNonNull(follower, "follower");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.nodeId = Objects.requireNonNull(nodeId, "nodeId");
         this.pullHandler = pullHandler;
+        this.diskSpaceGuard = diskSpaceGuard;
+        this.nodeHealth = nodeHealth;
+    }
+
+    /** Hash-mismatch detections since process start. Used by metrics + tests. */
+    public long replicationHashMismatchCount() {
+        return replicationHashMismatchCount.get();
     }
 
     /**
@@ -162,7 +207,12 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
         } catch (Throwable t) {
             response.onError(
                     Status.INTERNAL
-                            .withDescription("append (post-promotion) failed: " + t.getMessage())
+                            .withDescription(
+                                    "append (post-promotion) failed: "
+                                            + t.getMessage()
+                                            + " ("
+                                            + t.getClass().getSimpleName()
+                                            + ")")
                             .withCause(t)
                             .asRuntimeException());
         }
@@ -188,7 +238,12 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
         } catch (Throwable t) {
             response.onError(
                     Status.INTERNAL
-                            .withDescription("pull (post-promotion) failed: " + t.getMessage())
+                            .withDescription(
+                                    "pull (post-promotion) failed: "
+                                            + t.getMessage()
+                                            + " ("
+                                            + t.getClass().getSimpleName()
+                                            + ")")
                             .withCause(t)
                             .asRuntimeException());
         }
@@ -243,7 +298,12 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
         } catch (Throwable t) {
             response.onError(
                     Status.INTERNAL
-                            .withDescription("heartbeat failed: " + t.getMessage())
+                            .withDescription(
+                                    "heartbeat failed: "
+                                            + t.getMessage()
+                                            + " ("
+                                            + t.getClass().getSimpleName()
+                                            + ")")
                             .withCause(t)
                             .asRuntimeException());
         }
@@ -255,6 +315,33 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
             @Override
             public void onNext(ReplicateRequest req) {
                 try {
+                    // Operational guards (prompt 02.10, Gap A) — must run BEFORE any storage
+                    // touch so a disk-full or corrupted backup fails loudly via the stream
+                    // instead of silently mis-acking.
+                    if (diskSpaceGuard != null) {
+                        try {
+                            diskSpaceGuard.enforceWritable();
+                        } catch (DiskFullException e) {
+                            response.onError(
+                                    Status.RESOURCE_EXHAUSTED
+                                            .withDescription(e.getMessage())
+                                            .withCause(e)
+                                            .asRuntimeException());
+                            return;
+                        }
+                    }
+                    if (nodeHealth != null) {
+                        try {
+                            nodeHealth.enforceWritable();
+                        } catch (NodeNotWritableException e) {
+                            response.onError(
+                                    Status.FAILED_PRECONDITION
+                                            .withDescription(e.getMessage())
+                                            .withCause(e)
+                                            .asRuntimeException());
+                            return;
+                        }
+                    }
                     OndeEvent event = OndeNodeServiceImpl.fromProto(req.getEvent());
                     follower.appendReplicatedEvent(event);
                     // Per T6 spec: ack carries (eventHash, fsynced). We propagate fsynced=true
@@ -269,6 +356,17 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
                                     .setFsynced(fsynced)
                                     .setReplicaNodeId(nodeId)
                                     .build());
+                } catch (ReplicationException.HashMismatch e) {
+                    // Wire-stamped hash differed from the recomputed preimage hash (prompt
+                    // 02.10, Gap D). Count it for the operator-visible counter and close the
+                    // stream — the primary will surface DEGRADED.
+                    replicationHashMismatchCount.incrementAndGet();
+                    response.onError(
+                            Status.FAILED_PRECONDITION
+                                    .withDescription(
+                                            "backup hash mismatch on receive: " + e.getMessage())
+                                    .withCause(e)
+                                    .asRuntimeException());
                 } catch (ReplicationException e) {
                     // Chain break — the primary and backup have diverged. Surface clearly so
                     // the primary can fail loudly rather than continuing to send into a
@@ -281,7 +379,12 @@ public final class BackupNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeSer
                 } catch (Throwable t) {
                     response.onError(
                             Status.INTERNAL
-                                    .withDescription("replicate failed: " + t.getMessage())
+                                    .withDescription(
+                                            "replicate failed: "
+                                                    + t.getMessage()
+                                                    + " ("
+                                                    + t.getClass().getSimpleName()
+                                                    + ")")
                                     .withCause(t)
                                     .asRuntimeException());
                 }

@@ -101,6 +101,38 @@ class PrimarySelfCheckTest {
         assertThat(counting.callCount()).isEqualTo(2);
     }
 
+    @Test
+    void fencedErrorIsActionable() {
+        // Gap 2 acceptance: FENCED detail must include observed generation + node, expected
+        // generation + node, and an operator action.
+        InMemoryCoordinationStore store = new InMemoryCoordinationStore();
+        assertThat(store.tryBecomePrimary(PRODUCER, 0L, 1L, "node-A")).isTrue();
+        // node-B promotes, advancing the generation.
+        assertThat(store.tryBecomePrimary(PRODUCER, 1L, 2L, "node-B")).isTrue();
+        PrimarySelfCheck check = PrimarySelfCheck.create(store, PRODUCER, "node-A", 1L);
+
+        assertThat(check.verify()).isEqualTo(PrimarySelfCheck.Outcome.FENCED);
+
+        String detail = check.lastFencingDetail();
+        assertThat(detail)
+                .contains("FENCED")
+                .contains("generation=2")
+                .contains("node=node-B")
+                .contains("Expected: generation=1")
+                .contains("node=node-A")
+                .contains("Action:")
+                .contains("onde cluster add-backup --node=node-A");
+    }
+
+    @Test
+    void fencingDetailClearedOnOk() {
+        InMemoryCoordinationStore store = new InMemoryCoordinationStore();
+        assertThat(store.tryBecomePrimary(PRODUCER, 0L, 1L, "node-A")).isTrue();
+        PrimarySelfCheck check = PrimarySelfCheck.create(store, PRODUCER, "node-A", 1L);
+        assertThat(check.verify()).isEqualTo(PrimarySelfCheck.Outcome.OK);
+        assertThat(check.lastFencingDetail()).isEmpty();
+    }
+
     /** Test double that counts how many times {@code getCurrentPrimary} is invoked. */
     private static final class CountingStore extends InMemoryCoordinationStore {
         private int reads;

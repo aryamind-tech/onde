@@ -64,6 +64,25 @@ public final class HybridLogicalClock {
     private final AtomicLong state;
     private final LongSupplier wallClock;
 
+    /**
+     * Most recent {@code (physical - wall) * 1_000_000} in nanoseconds, recorded at every {@link
+     * #now()} / {@link #update(long)} call. Positive means the HLC is ahead of wall — usually a
+     * burst of calls inside one millisecond bumping the logical counter; persistently large
+     * positive values point at a wall-clock that's drifting slow. Drives the {@code
+     * onde.hlc.physical_skew_nanos} gauge (prompt 02.10, Gap F).
+     */
+    private final AtomicLong lastClockSkewNanos = new AtomicLong();
+
+    /**
+     * Number of times the wall-clock reading went backwards relative to the previous observed wall
+     * reading — i.e. NTP step-correction or VM live-migration. Drives the {@code
+     * onde.hlc.backward_jump_count} counter (prompt 02.10, Gap F). Monotonic.
+     */
+    private final AtomicLong backwardJumpCount = new AtomicLong();
+
+    /** Last observed wall-clock millis — used to detect backward jumps. */
+    private final AtomicLong lastWallObservedMillis = new AtomicLong();
+
     /** Start at zero — no recovered state. The first {@link #now()} will adopt wall-clock time. */
     public HybridLogicalClock() {
         this(0L);
@@ -166,6 +185,7 @@ public final class HybridLogicalClock {
             }
             long candidate = (newPhys << LOGICAL_BITS) | newLog;
             if (state.compareAndSet(current, candidate)) {
+                recordClockObservations(wall, newPhys);
                 return candidate;
             }
             // Lost the race against another thread; reread state and retry.
@@ -208,6 +228,7 @@ public final class HybridLogicalClock {
             }
             long candidate = (newPhys << LOGICAL_BITS) | newLog;
             if (state.compareAndSet(current, candidate)) {
+                recordClockObservations(wall, newPhys);
                 return;
             }
         }
@@ -219,5 +240,41 @@ public final class HybridLogicalClock {
      */
     public long current() {
         return state.get();
+    }
+
+    /**
+     * Most recent {@code physical - wall} delta in nanoseconds. Positive when the HLC's physical
+     * component is ahead of wall-clock (e.g. mid-burst inside a millisecond, or NTP just stepped
+     * the clock back). See the field doc for {@link #lastClockSkewNanos}.
+     */
+    public long lastClockSkewNanos() {
+        return lastClockSkewNanos.get();
+    }
+
+    /**
+     * Total observed wall-clock backward jumps since this clock was constructed (prompt 02.10, Gap
+     * F). Monotonic; exposed for the {@code onde.hlc.backward_jump_count} counter.
+     */
+    public long backwardJumpCount() {
+        return backwardJumpCount.get();
+    }
+
+    private void recordClockObservations(long wall, long newPhys) {
+        // Skew sample: gap between HLC's physical component and the wall reading we just took.
+        long skewNanos = (newPhys - wall) * 1_000_000L;
+        lastClockSkewNanos.set(skewNanos);
+        // Backward-jump detection: the wall reading is the latest observation of the OS clock.
+        // Replace the previous reading atomically; if it dropped, count one jump. We update the
+        // tracked value (rather than holding a high-water mark) so steady-state same-wall calls
+        // don't re-trigger after a single NTP correction.
+        while (true) {
+            long prev = lastWallObservedMillis.get();
+            if (lastWallObservedMillis.compareAndSet(prev, wall)) {
+                if (prev != 0L && wall < prev) {
+                    backwardJumpCount.incrementAndGet();
+                }
+                return;
+            }
+        }
     }
 }

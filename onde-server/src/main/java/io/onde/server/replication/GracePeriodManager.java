@@ -4,6 +4,9 @@
  */
 package io.onde.server.replication;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.onde.core.cas.CasStore;
 import io.onde.core.cas.proto.DegradationMetadata;
 import io.onde.core.event.EventHash;
@@ -24,6 +27,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -110,6 +114,16 @@ public final class GracePeriodManager implements AutoCloseable {
     private volatile long degradedAtMillis;
     private final Deque<OndeEvent> pendingRecovery = new ArrayDeque<>();
     private final AtomicReference<ReplicationStreamClient> replication = new AtomicReference<>();
+
+    /**
+     * Number of times the reconnect path closed an orphaned {@link ReplicationStreamClient} after
+     * swapping in a fresh one (prompt 02.10c follow-up — resource-leak fix in {@link
+     * #tryReconnect}). A persistent climb in production indicates frequent backup stalls forcing
+     * reconnects; surfaces via {@code onde.replication.client.closed.count} when {@link
+     * #registerMetrics} is wired by the caller.
+     */
+    private final AtomicLong reconnectClientClosed = new AtomicLong();
+
     private ScheduledFuture<?> gracePeriodTimer;
     private ScheduledFuture<?> reconnectTimer;
     private ScheduledFuture<?> phiPollerTask;
@@ -199,6 +213,37 @@ public final class GracePeriodManager implements AutoCloseable {
         synchronized (lock) {
             return pendingRecovery.size();
         }
+    }
+
+    /**
+     * How many times {@link #tryReconnect} closed an orphaned {@link ReplicationStreamClient} after
+     * swapping in a fresh one. Each increment is a successful reconnect cycle that released the
+     * underlying gRPC channel; persistent growth in production indicates frequent backup stalls
+     * forcing reconnects.
+     */
+    public long reconnectClientClosedCount() {
+        return reconnectClientClosed.get();
+    }
+
+    /**
+     * Bind {@code onde.replication.client.closed.count} on {@code registry}, tagged with the given
+     * {@code backupNodeId} so each primary→backup pair gets its own series. Optional — callers that
+     * want to expose the metric must wire it explicitly; the underlying counter is always live.
+     */
+    public void registerMetrics(MeterRegistry registry, String backupNodeId) {
+        Objects.requireNonNull(registry, "registry");
+        Objects.requireNonNull(backupNodeId, "backupNodeId");
+        Tags tags = Tags.of("backup_node_id", backupNodeId);
+        Gauge.builder(
+                        "onde.replication.client.closed.count",
+                        this,
+                        g -> (double) g.reconnectClientClosedCount())
+                .description(
+                        "Times this GracePeriodManager closed an orphaned ReplicationStreamClient"
+                                + " after a reconnect. Climbs with frequent backup stalls; flat"
+                                + " during steady-state replication.")
+                .tags(tags)
+                .register(registry);
     }
 
     /**
@@ -380,11 +425,17 @@ public final class GracePeriodManager implements AutoCloseable {
         // Replay pending events through the fresh client. Order matters — the chain is built
         // in FIFO order on the primary so the backup MUST receive them in the same order.
         ReplicationStreamClient old = replication.getAndSet(fresh);
-        if (old != null && old.isFailed()) {
+        // Close the old client unconditionally. The AtomicReference swap has already happened,
+        // so no new work goes to it. In-flight work either completes (ignored, GPM watches the
+        // new client) or fails (recovered via replayPending). Leaving it alive leaks the gRPC
+        // ManagedChannel — sockets + Netty threads accumulate over a long-lived cluster with
+        // periodic timeouts (prompt 02.10c follow-up).
+        if (old != null) {
             try {
                 old.close();
+                reconnectClientClosed.incrementAndGet();
             } catch (RuntimeException ignored) {
-                // best-effort
+                // best-effort — channel may already be torn down
             }
         }
         replayPending(fresh);
@@ -495,12 +546,14 @@ public final class GracePeriodManager implements AutoCloseable {
         }
 
         public Builder gracePeriod(Duration gracePeriod) {
-            this.gracePeriod = gracePeriod;
+            this.gracePeriod =
+                    io.onde.server.ConfigValidation.requirePositive(gracePeriod, "gracePeriod");
             return this;
         }
 
         public Builder replicationTimeout(Duration timeout) {
-            this.replicationTimeout = timeout;
+            this.replicationTimeout =
+                    io.onde.server.ConfigValidation.requirePositive(timeout, "replicationTimeout");
             return this;
         }
 

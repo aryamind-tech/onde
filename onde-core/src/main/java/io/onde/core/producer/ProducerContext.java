@@ -11,6 +11,7 @@ import io.onde.core.crypto.EventSigner;
 import io.onde.core.crypto.KeyFingerprint;
 import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
+import io.onde.core.segment.CorruptionListener;
 import io.onde.core.segment.OndeSegment;
 import io.onde.core.segment.SegmentManager;
 import io.onde.core.time.HybridLogicalClock;
@@ -155,6 +156,34 @@ public final class ProducerContext implements AutoCloseable {
             FsyncMode fsyncMode,
             int batchSize)
             throws IOException {
+        return open(
+                dataDir,
+                producerId,
+                shardId,
+                segmentSize,
+                keyPair,
+                fsyncMode,
+                batchSize,
+                CorruptionListener.NONE);
+    }
+
+    /**
+     * Open with an explicit {@link CorruptionListener} (prompt 02.08, T3 fault model). Fired by any
+     * {@link OndeSegment} owned by this producer when a CRC mismatch is detected on read; the
+     * production server wires this to {@link
+     * io.onde.server.health.NodeHealthState#asCorruptionListener()} so corruption transitions the
+     * node into READ_ONLY mode.
+     */
+    public static ProducerContext open(
+            Path dataDir,
+            String producerId,
+            int shardId,
+            long segmentSize,
+            KeyPair keyPair,
+            FsyncMode fsyncMode,
+            int batchSize,
+            CorruptionListener corruptionListener)
+            throws IOException {
         Objects.requireNonNull(dataDir, "dataDir");
         Objects.requireNonNull(producerId, "producerId");
         Objects.requireNonNull(keyPair, "keyPair");
@@ -164,6 +193,8 @@ public final class ProducerContext implements AutoCloseable {
         if (batchSize <= 0) {
             throw new IllegalArgumentException("batchSize must be positive, got " + batchSize);
         }
+        CorruptionListener listener =
+                corruptionListener == null ? CorruptionListener.NONE : corruptionListener;
 
         Files.createDirectories(dataDir);
         Path segmentDir = dataDir.resolve("segments");
@@ -172,7 +203,9 @@ public final class ProducerContext implements AutoCloseable {
         CasStore cas = new CasStore(casPath);
         SegmentManager segments;
         try {
-            segments = SegmentManager.open(segmentDir, producerId, shardId, segmentSize, cas);
+            segments =
+                    SegmentManager.open(
+                            segmentDir, producerId, shardId, segmentSize, cas, listener);
         } catch (IOException | RuntimeException e) {
             cas.close();
             throw e;
@@ -284,6 +317,28 @@ public final class ProducerContext implements AutoCloseable {
                                 + " but local head is "
                                 + currentHead);
             }
+            // Hash-on-receive verification (prompt 02.10, Gap D). The wire-stamped hash is
+            // a single SHA-256, so recomputing it from the canonical preimage is a couple of
+            // microseconds — negligible vs the ECDSA path the producer ran. A mismatch here
+            // indicates either in-flight corruption (rare under gRPC framing + TLS) or a
+            // malicious upstream forging events with a valid parent.
+            byte[] preimage =
+                    HashComputer.preimage(
+                            event.parentHash(),
+                            event.hlc(),
+                            event.schemaHash(),
+                            event.producerKeyFingerprint(),
+                            event.payload(),
+                            event.intendedAfter());
+            EventHash recomputed = new EventHash(sha256(preimage));
+            if (!recomputed.equals(event.hash())) {
+                throw new ReplicationException.HashMismatch(
+                        "hash mismatch on replication receive: stored="
+                                + event.hash()
+                                + " computed="
+                                + recomputed
+                                + ". Network corruption or malicious producer suspected.");
+            }
             byte[] encoded = OndeEventCodec.encode(event);
             segments.append(encoded);
             if (!cas.compareAndSwap(headKey, currentHead, event.hash())) {
@@ -354,6 +409,57 @@ public final class ProducerContext implements AutoCloseable {
     /** Iterate every event currently visible across all segments, in chain order. */
     public Iterator<OndeEvent> events() {
         return OndeEventCodec.events(segments);
+    }
+
+    /**
+     * Walk the chain from {@code fromHash} forward and return events whose active-set metadata (T6
+     * §10.3, prompt 02.07b/02.08b — invariant I-AS-4) is missing from {@link
+     * io.onde.core.cas.CasStore#getActiveSetMetadata}. Bounded scan: examines at most {@code
+     * maxResults} events AND returns at most {@code maxResults} missing entries — whichever bound
+     * trips first. This keeps the startup audit O(N) but capped at {@code maxResults}, suitable
+     * even on multi-million-event chains.
+     *
+     * <p>{@code fromHash == GENESIS} (or empty bytes) starts the walk at the head of chain.
+     * Otherwise the walker skips forward until it finds the event whose parent matches {@code
+     * fromHash}, then begins checking from the next event.
+     *
+     * @return list of missing-metadata event hashes in chain order
+     */
+    public List<EventHash> findEventsMissingActiveSetMetadata(EventHash fromHash, int maxResults) {
+        Objects.requireNonNull(fromHash, "fromHash");
+        if (maxResults <= 0) {
+            return List.of();
+        }
+        List<EventHash> missing = new java.util.ArrayList<>();
+        boolean inRange = fromHash.equals(EventHash.GENESIS);
+        int scanned = 0;
+        for (Iterator<OndeEvent> it = events(); it.hasNext(); ) {
+            OndeEvent event = it.next();
+            if (!inRange) {
+                if (event.parentHash().equals(fromHash) || event.hash().equals(fromHash)) {
+                    inRange = true;
+                    if (event.hash().equals(fromHash)) {
+                        // The boundary event itself is the anchor — start checking from the
+                        // next event so callers asking "from this hash forward" don't get the
+                        // anchor in their results.
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+            if (cas.getActiveSetMetadata(event.hash()).isEmpty()) {
+                missing.add(event.hash());
+                if (missing.size() >= maxResults) {
+                    return missing;
+                }
+            }
+            scanned++;
+            if (scanned >= maxResults) {
+                return missing;
+            }
+        }
+        return missing;
     }
 
     /** Force segments + CAS WAL to disk. Establishes a durability barrier. */

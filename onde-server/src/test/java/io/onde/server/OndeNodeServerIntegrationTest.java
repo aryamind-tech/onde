@@ -300,6 +300,52 @@ class OndeNodeServerIntegrationTest {
         server.shutdownGracefully(Duration.ofSeconds(1));
     }
 
+    @Test
+    @DisplayName("read-only mode refuses writes but allows reads (Gap 4)")
+    void readOnlyRefusesWritesAllowsReads(@TempDir Path tmp)
+            throws IOException, InterruptedException {
+        KeyPair kp = new KeyManager().generateKeyPair();
+        try (OndeNodeServer server = OndeNodeServer.start(configFor(tmp, kp))) {
+            ManagedChannel channel = channelTo(server.port());
+            try {
+                OndeNodeServiceGrpc.OndeNodeServiceBlockingStub stub =
+                        OndeNodeServiceGrpc.newBlockingStub(channel);
+                int n = 50;
+                for (int i = 0; i < n; i++) {
+                    stub.append(
+                            AppendRequest.newBuilder()
+                                    .setPayload(ByteString.copyFromUtf8("e-" + i))
+                                    .build());
+                }
+
+                // Trigger READ_ONLY externally (e.g. simulated corruption discovery).
+                server.nodeHealth().enterReadOnly("simulated corruption", null);
+
+                // Append must now fail with FAILED_PRECONDITION.
+                assertThatThrownBy(
+                                () ->
+                                        stub.append(
+                                                AppendRequest.newBuilder()
+                                                        .setPayload(
+                                                                ByteString.copyFromUtf8("blocked"))
+                                                        .build()))
+                        .isInstanceOf(io.grpc.StatusRuntimeException.class)
+                        .hasMessageContaining("READ_ONLY");
+
+                // Pull must still succeed and return the original n events.
+                io.onde.proto.PullResponse pulled =
+                        stub.pull(
+                                io.onde.proto.PullRequest.newBuilder()
+                                        .setMaxEvents(1000)
+                                        .setMaxBytes(1 << 20)
+                                        .build());
+                assertThat(pulled.getEventsCount()).isEqualTo(n);
+            } finally {
+                channel.shutdownNow().awaitTermination(2, TimeUnit.SECONDS);
+            }
+        }
+    }
+
     private static String bytesToHex(byte[] b) {
         StringBuilder sb = new StringBuilder(b.length * 2);
         for (byte x : b) {
