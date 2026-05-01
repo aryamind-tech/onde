@@ -7,6 +7,8 @@ package io.onde.core.producer;
 import io.onde.core.cas.CasStore;
 import io.onde.core.chain.HashComputer;
 import io.onde.core.codec.OndeEventCodec;
+import io.onde.core.compromise.KeyCompromiseProducerId;
+import io.onde.core.compromise.KeyCompromiseRegistry;
 import io.onde.core.crypto.EventSigner;
 import io.onde.core.crypto.KeyFingerprint;
 import io.onde.core.event.EventHash;
@@ -120,6 +122,14 @@ public final class ProducerContext implements AutoCloseable {
     private volatile ProducerContext tagsChain;
 
     private volatile TagRegistry tagRegistry;
+
+    /**
+     * Lazily-opened compromise-chain sibling (T19, prompt 04.03). Created on first {@link
+     * #compromise()} call; closed by {@link #close()}. Null until first use.
+     */
+    private volatile ProducerContext compromiseChain;
+
+    private volatile KeyCompromiseRegistry compromiseRegistry;
 
     /**
      * Internal monitor for {@link #appendReplicatedEvent(io.onde.core.event.OndeEvent)}. Kept
@@ -725,6 +735,66 @@ public final class ProducerContext implements AutoCloseable {
         return Optional.ofNullable(tagsChain);
     }
 
+    /**
+     * Lazily-opened key-compromise registry handle for this producer (T19, prompt 04.03). Returns a
+     * {@link KeyCompromiseRegistry} bound to a sibling chain at {@code compromise/<producerId>}
+     * rooted at {@code dataDir/compromise/}.
+     *
+     * <p>The first call opens the sibling chain — its own segment directory and its own RocksDB CAS
+     * instance. Subsequent calls return the same registry. The sibling is closed by {@link
+     * #close()} so the caller never has to manage it.
+     *
+     * <p>Calling this on a chain that is already a compromise chain (producerId starts with {@code
+     * compromise/}) throws — compromise chains do not themselves carry compromise declarations.
+     *
+     * <p>The keypair used to open the sibling is the same one that drives this producer's data
+     * chain. That makes this the <em>self-report</em> entry point: the OndeEvent envelope on the
+     * compromise chain is signed by the producer's current keypair, and {@link
+     * KeyCompromiseRegistry#declare} requires the {@code reportedBy} fingerprint to match. An
+     * authority-side declaration is published from the authority's own chain context (with their
+     * own keypair) and is therefore independent of this method.
+     *
+     * @throws IOException if the sibling chain cannot be opened (segment dir, RocksDB lock, etc.)
+     * @throws IllegalStateException if this context is itself a compromise chain
+     */
+    public KeyCompromiseRegistry compromise() throws IOException {
+        if (compromiseRegistry != null) {
+            return compromiseRegistry;
+        }
+        synchronized (this) {
+            if (compromiseRegistry != null) {
+                return compromiseRegistry;
+            }
+            if (KeyCompromiseProducerId.isCompromiseChain(producerId)) {
+                throw new IllegalStateException(
+                        "compromise() called on a compromise chain — compromise chains do not"
+                                + " themselves carry compromise declarations");
+            }
+            Path compromiseDir = dataDir.resolve("compromise");
+            ProducerContext sibling =
+                    ProducerContext.open(
+                            compromiseDir,
+                            KeyCompromiseProducerId.forProducer(producerId),
+                            shardId,
+                            segmentSize,
+                            keyPair,
+                            fsyncMode,
+                            batchSize,
+                            corruptionListener);
+            this.compromiseChain = sibling;
+            this.compromiseRegistry = new KeyCompromiseRegistry(sibling);
+        }
+        return compromiseRegistry;
+    }
+
+    /**
+     * The compromise-chain sibling, if {@link #compromise()} has been called at least once. Exposed
+     * for tests that want to inspect the {@code compromise/<producerId>} chain directly.
+     */
+    public Optional<ProducerContext> compromiseChain() {
+        return Optional.ofNullable(compromiseChain);
+    }
+
     public FsyncMode fsyncMode() {
         return fsyncMode;
     }
@@ -748,6 +818,15 @@ public final class ProducerContext implements AutoCloseable {
         if (tagsChain != null) {
             try {
                 tagsChain.close();
+            } catch (IOException e) {
+                if (firstFailure == null) {
+                    firstFailure = e;
+                }
+            }
+        }
+        if (compromiseChain != null) {
+            try {
+                compromiseChain.close();
             } catch (IOException e) {
                 if (firstFailure == null) {
                     firstFailure = e;
