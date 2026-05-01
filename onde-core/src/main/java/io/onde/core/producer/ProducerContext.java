@@ -11,6 +11,8 @@ import io.onde.core.crypto.EventSigner;
 import io.onde.core.crypto.KeyFingerprint;
 import io.onde.core.event.EventHash;
 import io.onde.core.event.OndeEvent;
+import io.onde.core.schema.SchemaProducerId;
+import io.onde.core.schema.SchemaRegistry;
 import io.onde.core.segment.CorruptionListener;
 import io.onde.core.segment.OndeSegment;
 import io.onde.core.segment.SegmentManager;
@@ -72,12 +74,42 @@ public final class ProducerContext implements AutoCloseable {
     private final CasStore cas;
     private final HybridLogicalClock clock;
     private final EventSigner signer;
-    private final byte[] schemaHash;
+
+    /**
+     * Active schema hash applied to every new event's hash preimage. Mutable — replaced atomically
+     * by {@link #setActiveSchema} after a {@link SchemaRegistry#publish} succeeds. Volatile because
+     * a snapshot read happens on every {@link #doWrite} from the writer thread but tests may assert
+     * the value from another thread.
+     *
+     * <p>Initialised to 32 zero bytes — the placeholder identity for "no schema yet" — and stays
+     * that way until the producer publishes its first schema.
+     */
+    private volatile byte[] schemaHash;
+
     private final byte[] producerKeyFingerprint;
     private final String headKey;
     private final FsyncMode fsyncMode;
     private final int batchSize;
     private long writesSinceFsync;
+
+    // -----------------------------------------------------------------
+    // Sibling-chain support — retained so {@link #schemas()} can lazily
+    // open the {@code schemas/<producerId>} sibling without re-asking the
+    // caller for the keypair, segment size, and listener.
+    // -----------------------------------------------------------------
+
+    private final Path dataDir;
+    private final long segmentSize;
+    private final KeyPair keyPair;
+    private final CorruptionListener corruptionListener;
+
+    /**
+     * Lazily-opened schema-chain sibling (T26, prompt 04.01). Created on first {@link #schemas()}
+     * call; closed by {@link #close()}. Null until first use.
+     */
+    private volatile ProducerContext schemaChain;
+
+    private volatile SchemaRegistry schemaRegistry;
 
     /**
      * Internal monitor for {@link #appendReplicatedEvent(io.onde.core.event.OndeEvent)}. Kept
@@ -97,7 +129,11 @@ public final class ProducerContext implements AutoCloseable {
             byte[] schemaHash,
             byte[] producerKeyFingerprint,
             FsyncMode fsyncMode,
-            int batchSize) {
+            int batchSize,
+            Path dataDir,
+            long segmentSize,
+            KeyPair keyPair,
+            CorruptionListener corruptionListener) {
         this.producerId = producerId;
         this.shardId = shardId;
         this.segments = segments;
@@ -110,6 +146,10 @@ public final class ProducerContext implements AutoCloseable {
         this.fsyncMode = fsyncMode;
         this.batchSize = batchSize;
         this.writesSinceFsync = 0L;
+        this.dataDir = dataDir;
+        this.segmentSize = segmentSize;
+        this.keyPair = keyPair;
+        this.corruptionListener = corruptionListener;
     }
 
     /**
@@ -227,7 +267,11 @@ public final class ProducerContext implements AutoCloseable {
                 schemaHash,
                 producerKeyFingerprint,
                 fsyncMode,
-                batchSize);
+                batchSize,
+                dataDir,
+                segmentSize,
+                keyPair,
+                listener);
     }
 
     /**
@@ -373,6 +417,9 @@ public final class ProducerContext implements AutoCloseable {
         // Snapshot the caller's list so a later mutation by the caller cannot retroactively
         // change the canonical hash preimage we computed below.
         List<EventHash> intendedAfterSnapshot = List.copyOf(intendedAfter);
+        // Snapshot the active schema hash for this whole write — a concurrent SchemaRegistry
+        // .publish() landing mid-CAS-loop must not change which schema this event references.
+        byte[] activeSchemaHash = this.schemaHash;
         while (true) {
             EventHash currentHead = cas.getHead(producerId, shardId);
             long hlc = clock.now();
@@ -380,7 +427,7 @@ public final class ProducerContext implements AutoCloseable {
                     HashComputer.preimage(
                             currentHead,
                             hlc,
-                            schemaHash,
+                            activeSchemaHash,
                             producerKeyFingerprint,
                             payload,
                             intendedAfterSnapshot);
@@ -391,7 +438,7 @@ public final class ProducerContext implements AutoCloseable {
                             newHash,
                             currentHead,
                             hlc,
-                            schemaHash,
+                            activeSchemaHash,
                             producerKeyFingerprint,
                             payload,
                             signature,
@@ -523,6 +570,99 @@ public final class ProducerContext implements AutoCloseable {
         return producerKeyFingerprint.clone();
     }
 
+    /**
+     * Currently-active schema hash — the 32-byte SHA-256 stamped into every event written by this
+     * producer until {@link SchemaRegistry#publish} replaces it. Returned as a defensive copy.
+     *
+     * <p>Until the first publish, this is 32 zero bytes — the placeholder identity that says "no
+     * schema yet". Pre-schema events are still well-formed chain entries (the {@code schema_hash}
+     * field is required by {@link OndeEvent}); they simply reference the all-zero schema, which
+     * never appears on the schemas chain and so cannot be resolved to a descriptor. Decoders must
+     * treat the all-zero hash as "no descriptor available, payload is opaque bytes".
+     */
+    public byte[] activeSchemaHash() {
+        return schemaHash.clone();
+    }
+
+    /**
+     * Replace the active schema hash. Called by {@link SchemaRegistry#publish} after the schema
+     * event has been committed to the {@code schemas/<producerId>} chain — <strong>never invoke
+     * directly</strong>.
+     *
+     * <p>The public surface for changing schemas is {@link #schemas()}{@code .publish(...)}, which
+     * atomically writes the schema event and then mutates this field. Direct mutation would risk
+     * producing data events whose {@code schema_hash} references a descriptor that has not yet been
+     * (or will never be) published to the chain — undecodable on the consumer side. Public only
+     * because {@link SchemaRegistry} lives in a different package.
+     */
+    public void setActiveSchema(byte[] newSchemaHash) {
+        Objects.requireNonNull(newSchemaHash, "newSchemaHash");
+        if (newSchemaHash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "schemaHash must be "
+                            + EventHash.LENGTH
+                            + " bytes, got "
+                            + newSchemaHash.length);
+        }
+        this.schemaHash = newSchemaHash.clone();
+    }
+
+    /**
+     * Lazily-opened schema-registry handle for this producer (T26, prompt 04.01). Returns a {@link
+     * SchemaRegistry} bound to this context (the data chain) and a sibling chain at {@code
+     * schemas/<producerId>} rooted at {@code dataDir/schemas/}.
+     *
+     * <p>The first call opens the sibling chain — its own segment directory and its own RocksDB CAS
+     * instance, both under {@code dataDir/schemas/}. Subsequent calls return the same registry. The
+     * sibling is closed by {@link #close()} so the caller never has to manage it.
+     *
+     * <p>Calling this on a chain that is already a schema chain (producerId starts with {@code
+     * schemas/}) throws — schema chains are not themselves schema-versioned, both to avoid
+     * recursion and because the SchemaEvent proto is the registry's bootstrap schema, baked into
+     * the codec.
+     *
+     * @throws IOException if the sibling chain cannot be opened (segment dir, RocksDB lock, etc.)
+     * @throws IllegalStateException if this context is itself a schema chain
+     */
+    public SchemaRegistry schemas() throws IOException {
+        if (schemaRegistry != null) {
+            return schemaRegistry;
+        }
+        synchronized (this) {
+            if (schemaRegistry != null) {
+                return schemaRegistry;
+            }
+            if (SchemaProducerId.isSchemaChain(producerId)) {
+                throw new IllegalStateException(
+                        "schemas() called on a schema chain — schema chains are themselves not"
+                                + " schema-versioned to avoid bootstrap recursion");
+            }
+            Path schemaDir = dataDir.resolve("schemas");
+            ProducerContext sibling =
+                    ProducerContext.open(
+                            schemaDir,
+                            SchemaProducerId.forProducer(producerId),
+                            shardId,
+                            segmentSize,
+                            keyPair,
+                            fsyncMode,
+                            batchSize,
+                            corruptionListener);
+            this.schemaChain = sibling;
+            this.schemaRegistry = new SchemaRegistry(this, sibling);
+        }
+        return schemaRegistry;
+    }
+
+    /**
+     * The schema-chain sibling, if {@link #schemas()} has been called at least once. Exposed for
+     * tests that want to inspect the {@code schemas/<producerId>} chain directly. {@link
+     * Optional#empty()} otherwise.
+     */
+    public Optional<ProducerContext> schemaChain() {
+        return Optional.ofNullable(schemaChain);
+    }
+
     public FsyncMode fsyncMode() {
         return fsyncMode;
     }
@@ -534,10 +674,21 @@ public final class ProducerContext implements AutoCloseable {
     @Override
     public void close() throws IOException {
         IOException firstFailure = null;
+        // Close the schema-chain sibling first — it sits on its own RocksDB instance, so an
+        // exception here must not prevent us from closing this chain's resources.
+        if (schemaChain != null) {
+            try {
+                schemaChain.close();
+            } catch (IOException e) {
+                firstFailure = e;
+            }
+        }
         try {
             flush();
         } catch (IOException e) {
-            firstFailure = e;
+            if (firstFailure == null) {
+                firstFailure = e;
+            }
         }
         try {
             segments.close();

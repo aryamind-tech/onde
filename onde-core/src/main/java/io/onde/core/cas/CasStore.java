@@ -32,7 +32,7 @@ import org.rocksdb.Transaction;
 import org.rocksdb.WriteOptions;
 
 /**
- * RocksDB-backed compare-and-swap state store. Holds three column families:
+ * RocksDB-backed compare-and-swap state store. Holds these column families:
  *
  * <ul>
  *   <li>{@code cf_heads} — current head {@link EventHash} per {@code "producerId/shardId"} key.
@@ -44,6 +44,13 @@ import org.rocksdb.WriteOptions;
  *   <li>{@code cf_segments} — segment metadata Protobuf records (see {@link
  *       io.onde.core.cas.proto.SegmentMetadata}). No public methods in this prompt; will be wired
  *       up when segment rollover lands.
+ *   <li>{@code cf_degradation} — DEGRADED-window metadata per event (T5 §10.3, T6 §11.1).
+ *   <li>{@code cf_active_set_meta} — per-event active-set metadata (T6 §10.3, prompt 02.07b).
+ *   <li>{@code cf_schemas} — schema-hash → SchemaEvent payload bytes (T26, prompt 04.01).
+ *       Consumer-side cache so the schema chain is walked at most once per unknown {@code
+ *       schema_hash}. Cache key is the 32-byte schema_hash; value is the on-the-wire SchemaEvent
+ *       payload bytes (including the {@code "OSP1"} magic). See {@link
+ *       io.onde.core.schema.SchemaEventCodec} for the wire layout.
  * </ul>
  *
  * <p>Concurrency is handled by RocksDB itself via {@link OptimisticTransactionDB} — no external
@@ -65,6 +72,7 @@ public class CasStore implements AutoCloseable {
     private static final String CF_SEGMENTS = "cf_segments";
     private static final String CF_DEGRADATION = "cf_degradation";
     private static final String CF_ACTIVE_SET_META = "cf_active_set_meta";
+    private static final String CF_SCHEMAS = "cf_schemas";
 
     private final OptimisticTransactionDB db;
     private final ColumnFamilyHandle defaultCf;
@@ -73,6 +81,7 @@ public class CasStore implements AutoCloseable {
     private final ColumnFamilyHandle segmentsCf;
     private final ColumnFamilyHandle degradationCf;
     private final ColumnFamilyHandle activeSetMetaCf;
+    private final ColumnFamilyHandle schemasCf;
     private final DBOptions dbOptions;
     private final ColumnFamilyOptions cfOptions;
     private final WriteOptions writeOptions;
@@ -105,7 +114,9 @@ public class CasStore implements AutoCloseable {
                         new ColumnFamilyDescriptor(
                                 CF_DEGRADATION.getBytes(StandardCharsets.UTF_8), cfOptions),
                         new ColumnFamilyDescriptor(
-                                CF_ACTIVE_SET_META.getBytes(StandardCharsets.UTF_8), cfOptions));
+                                CF_ACTIVE_SET_META.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
+                                CF_SCHEMAS.getBytes(StandardCharsets.UTF_8), cfOptions));
         List<ColumnFamilyHandle> handles = new ArrayList<>(descriptors.size());
 
         OptimisticTransactionDB opened;
@@ -126,6 +137,7 @@ public class CasStore implements AutoCloseable {
         this.segmentsCf = handles.get(3);
         this.degradationCf = handles.get(4);
         this.activeSetMetaCf = handles.get(5);
+        this.schemasCf = handles.get(6);
         this.writeOptions = new WriteOptions();
         this.readOptions = new ReadOptions();
     }
@@ -469,6 +481,54 @@ public class CasStore implements AutoCloseable {
         }
     }
 
+    // ----- cf_schemas — schema-hash → SchemaEvent payload bytes (T26, prompt 04.01) -----
+
+    /**
+     * Cache the SchemaEvent payload bytes for a given schema hash. Idempotent — schemas are
+     * content-addressed (the hash IS the SHA-256 of the descriptor + version), so two writes for
+     * the same hash always carry the same bytes.
+     *
+     * <p>Value is the on-the-wire SchemaEvent payload (including the {@code "OSP1"} magic prefix),
+     * the same bytes that travel over the schema chain. Storing the magic-prefixed form means a
+     * later cache-hit goes through the exact same {@link io.onde.core.schema.SchemaEventCodec}
+     * decode path as a chain-walk, with no special case for cached values.
+     */
+    public void putCachedSchema(byte[] schemaHash, byte[] schemaPayloadBytes) {
+        ensureOpen();
+        Objects.requireNonNull(schemaHash, "schemaHash");
+        Objects.requireNonNull(schemaPayloadBytes, "schemaPayloadBytes");
+        if (schemaHash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "schemaHash must be " + EventHash.LENGTH + " bytes, got " + schemaHash.length);
+        }
+        try {
+            db.put(schemasCf, writeOptions, schemaHash.clone(), schemaPayloadBytes.clone());
+        } catch (RocksDBException e) {
+            throw new CasStoreException(
+                    "putCachedSchema failed for " + new EventHash(schemaHash).toHex(), e);
+        }
+    }
+
+    /**
+     * @return the cached SchemaEvent payload bytes (with magic prefix) for {@code schemaHash}, or
+     *     {@link Optional#empty()} if the consumer has not yet seen this schema. A miss means the
+     *     resolver should fall back to walking the {@code schemas/<producerId>} chain.
+     */
+    public Optional<byte[]> getCachedSchema(byte[] schemaHash) {
+        ensureOpen();
+        Objects.requireNonNull(schemaHash, "schemaHash");
+        if (schemaHash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "schemaHash must be " + EventHash.LENGTH + " bytes, got " + schemaHash.length);
+        }
+        try {
+            byte[] value = db.get(schemasCf, schemaHash);
+            return value == null ? Optional.empty() : Optional.of(value);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getCachedSchema failed", e);
+        }
+    }
+
     /**
      * Force the WAL to disk. Establishes a durability barrier — every successful write that
      * completed before this call survives JVM crash (and OS crash, modulo the disk's own write
@@ -495,6 +555,7 @@ public class CasStore implements AutoCloseable {
         }
         // Close in reverse construction order so handles are released
         // before the database backing them.
+        closeQuietly(schemasCf);
         closeQuietly(activeSetMetaCf);
         closeQuietly(degradationCf);
         closeQuietly(segmentsCf);
