@@ -134,6 +134,13 @@ public final class SegmentManager implements AutoCloseable {
         CorruptionListener listener =
                 corruptionListener == null ? CorruptionListener.NONE : corruptionListener;
         Files.createDirectories(dataDir);
+        // producerId may contain '/' (e.g. T14 lifecycle/{producerId} chains), in which case
+        // fileFor produces a path with sub-directories. Ensure they exist before we open the
+        // first segment.
+        Path firstSegmentParent = fileFor(dataDir, producerId, shardId, 0L).getParent();
+        if (firstSegmentParent != null && !firstSegmentParent.equals(dataDir)) {
+            Files.createDirectories(firstSegmentParent);
+        }
 
         List<SegmentMetadata> existing = cas.listSegments(producerId, shardId);
 

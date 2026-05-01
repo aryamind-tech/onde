@@ -514,6 +514,15 @@ public final class ProducerContext implements AutoCloseable {
         return cas.getHead(producerId, shardId);
     }
 
+    /**
+     * 32-byte SHA-256 of the producer's DER-encoded public key (T28 §19.2). Same bytes that get
+     * stamped into every event's hash preimage. Returned as a defensive copy because the
+     * fingerprint is a stable identity and the array must not be mutated by the caller.
+     */
+    public byte[] producerKeyFingerprint() {
+        return producerKeyFingerprint.clone();
+    }
+
     public FsyncMode fsyncMode() {
         return fsyncMode;
     }
