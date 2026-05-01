@@ -8,7 +8,6 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import io.onde.core.compound.proto.CompoundPayload;
 import io.onde.core.compound.proto.SubEvent;
-import io.onde.core.event.EventHash;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -48,6 +47,18 @@ public final class CompoundEventCodec {
 
     /** Length of the magic prefix. */
     public static final int MAGIC_LENGTH = MAGIC.length;
+
+    /**
+     * Maximum sub-events permitted in a single compound (week-3 audit fix, finding 3.1). Bounds the
+     * O(N) merkle-root computation and prevents memory exhaustion via malicious or buggy compound
+     * submissions.
+     *
+     * <p>65,536 sub-events accommodates legitimate use cases (batch order approvals, bulk inventory
+     * updates) while preventing denial-of-service through allocation pressure. A compound at this
+     * limit serialises to roughly {@code 64 KiB * sub-event size} of payload — still in the same
+     * order of magnitude as a single segment record.
+     */
+    public static final int MAX_SUBEVENT_COUNT = 65_536;
 
     /** Domain separator inside the sub-event hash preimage. */
     private static final byte[] SUB_HASH_SEPARATOR = {0x00};
@@ -131,17 +142,47 @@ public final class CompoundEventCodec {
 
     /**
      * Recompute the merkle root from a {@link CompoundPayload}'s sub-events and verify that it
-     * matches the stored {@code merkle_root} field. Used by integrity tests; ChainVerifier itself
-     * does not need to call this because tampering with any sub-event also tampers with the
-     * compound's payload bytes, which the chain hash already protects.
+     * matches the stored {@code merkle_root} field.
+     *
+     * <p><strong>IMPORTANT — defence in depth, not the authoritative tamper detector.</strong> The
+     * authoritative integrity check for a compound is {@link io.onde.core.chain.ChainVerifier}'s
+     * hash recomputation, which protects the entire compound payload (including the {@code
+     * merkle_root} field itself) via the chain-hash preimage. A consumer that trusts ONLY {@code
+     * merkleRootMatches} could miss a tampering that adjusts both the merkle root AND the
+     * sub-events consistently — internally self-consistent but different from the bytes the
+     * producer signed. To detect such tampering, the consumer must also walk the chain hash via
+     * {@link io.onde.core.chain.ChainVerifier#verify}.
+     *
+     * <p>Use cases for {@code merkleRootMatches}:
+     *
+     * <ul>
+     *   <li>Fast integrity check without a full chain walk
+     *   <li>Internal consistency assertion in tests
+     *   <li>Sanity check before expensive sub-event processing
+     * </ul>
+     *
+     * <p>For authoritative tamper detection, always rely on {@code ChainVerifier} — not this
+     * method.
+     *
+     * <p>Returns {@code false} on a malformed payload (empty sub-events list, etc.) rather than
+     * propagating the underlying exception, so callers can treat this as a pure predicate.
      */
     public static boolean merkleRootMatches(CompoundPayload payload) {
         Objects.requireNonNull(payload, "payload");
+        if (payload.getSubEventsCount() == 0) {
+            return false;
+        }
         List<byte[]> hashes = new ArrayList<>(payload.getSubEventsCount());
         for (SubEvent sub : payload.getSubEventsList()) {
             hashes.add(sub.getSubHash().toByteArray());
         }
-        byte[] expected = merkleRoot(hashes);
+        byte[] expected;
+        try {
+            expected = merkleRoot(hashes);
+        } catch (IllegalArgumentException e) {
+            // Out-of-bounds sub-event count etc. — payload is malformed, not a valid compound.
+            return false;
+        }
         return Arrays.equals(expected, payload.getMerkleRoot().toByteArray());
     }
 
@@ -161,14 +202,22 @@ public final class CompoundEventCodec {
     }
 
     /**
-     * Build a binary merkle tree over {@code leafHashes} and return the root. Empty input yields 32
-     * zero bytes (the GENESIS hash), so the merkle_root field is always exactly 32 bytes regardless
-     * of sub-event count.
+     * Build a binary merkle tree over {@code leafHashes} and return the root. Rejects empty input
+     * (a compound with zero sub-events has no atomic-batch meaning, and {@link #encode} already
+     * refuses one) and rejects more than {@link #MAX_SUBEVENT_COUNT} entries to bound the O(N)
+     * memory + CPU cost (week-3 audit fix, finding 3.1).
      */
     public static byte[] merkleRoot(List<byte[]> leafHashes) {
         Objects.requireNonNull(leafHashes, "leafHashes");
         if (leafHashes.isEmpty()) {
-            return new byte[EventHash.LENGTH];
+            throw new IllegalArgumentException("leafHashes must contain at least one entry");
+        }
+        if (leafHashes.size() > MAX_SUBEVENT_COUNT) {
+            throw new IllegalArgumentException(
+                    "Compound exceeds maximum sub-event count: "
+                            + leafHashes.size()
+                            + " > "
+                            + MAX_SUBEVENT_COUNT);
         }
         List<byte[]> level = new ArrayList<>(leafHashes);
         while (level.size() > 1) {

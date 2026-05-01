@@ -44,6 +44,18 @@ public record SubEventReference(EventHash compoundHash, int subIndex) {
     /** Spec textual format: {@code <hex>#<int>}. Zero-indexed; non-negative. */
     private static final Pattern TEXT = Pattern.compile("^([0-9a-fA-F]{64})#(\\d+)$");
 
+    /**
+     * Validates {@code subIndex >= 0} only (week-3 audit fix, finding 2.2). The upper bound —
+     * {@code subIndex < compound.size()} — cannot be validated at this layer because the compound
+     * payload is not in scope. Producer-side validation is the SDK's responsibility: the SDK
+     * builder ({@code CompoundWriteBuilder}) knows the compound's sub-event count at construction
+     * time and is the natural place to enforce the upper bound before write.
+     *
+     * <p>If a {@code SubEventReference} is created with an out-of-range {@code subIndex} and placed
+     * in {@code intendedAfter}, the consumer's reorder buffer will silently TTL-timeout waiting for
+     * the non-existent sub-event. The failure is detectable via the {@code
+     * onde.consumer.reorder_buffer.timeouts} metric but not at construction time here.
+     */
     public SubEventReference {
         Objects.requireNonNull(compoundHash, "compoundHash");
         if (subIndex < 0) {
