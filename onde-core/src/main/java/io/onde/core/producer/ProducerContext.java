@@ -16,6 +16,8 @@ import io.onde.core.schema.SchemaRegistry;
 import io.onde.core.segment.CorruptionListener;
 import io.onde.core.segment.OndeSegment;
 import io.onde.core.segment.SegmentManager;
+import io.onde.core.tag.TagProducerId;
+import io.onde.core.tag.TagRegistry;
 import io.onde.core.time.HybridLogicalClock;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -110,6 +112,14 @@ public final class ProducerContext implements AutoCloseable {
     private volatile ProducerContext schemaChain;
 
     private volatile SchemaRegistry schemaRegistry;
+
+    /**
+     * Lazily-opened tags-chain sibling (T17, prompt 04.02). Created on first {@link #tags()} call;
+     * closed by {@link #close()}. Null until first use.
+     */
+    private volatile ProducerContext tagsChain;
+
+    private volatile TagRegistry tagRegistry;
 
     /**
      * Internal monitor for {@link #appendReplicatedEvent(io.onde.core.event.OndeEvent)}. Kept
@@ -663,6 +673,58 @@ public final class ProducerContext implements AutoCloseable {
         return Optional.ofNullable(schemaChain);
     }
 
+    /**
+     * Lazily-opened tag-registry handle for this producer (T17, prompt 04.02). Returns a {@link
+     * TagRegistry} bound to this context (the data chain) and a sibling chain at {@code
+     * tags/<producerId>} rooted at {@code dataDir/tags/}.
+     *
+     * <p>The first call opens the sibling chain — its own segment directory and its own RocksDB CAS
+     * instance, both under {@code dataDir/tags/}. Subsequent calls return the same registry. The
+     * sibling is closed by {@link #close()} so the caller never has to manage it.
+     *
+     * <p>Calling this on a chain that is already a tags chain (producerId starts with {@code
+     * tags/}) throws — tags chains do not themselves carry tags.
+     *
+     * @throws IOException if the sibling chain cannot be opened (segment dir, RocksDB lock, etc.)
+     * @throws IllegalStateException if this context is itself a tags chain
+     */
+    public TagRegistry tags() throws IOException {
+        if (tagRegistry != null) {
+            return tagRegistry;
+        }
+        synchronized (this) {
+            if (tagRegistry != null) {
+                return tagRegistry;
+            }
+            if (TagProducerId.isTagChain(producerId)) {
+                throw new IllegalStateException(
+                        "tags() called on a tags chain — tags chains do not carry tags themselves");
+            }
+            Path tagsDir = dataDir.resolve("tags");
+            ProducerContext sibling =
+                    ProducerContext.open(
+                            tagsDir,
+                            TagProducerId.forProducer(producerId),
+                            shardId,
+                            segmentSize,
+                            keyPair,
+                            fsyncMode,
+                            batchSize,
+                            corruptionListener);
+            this.tagsChain = sibling;
+            this.tagRegistry = new TagRegistry(this, sibling);
+        }
+        return tagRegistry;
+    }
+
+    /**
+     * The tags-chain sibling, if {@link #tags()} has been called at least once. Exposed for tests
+     * that want to inspect the {@code tags/<producerId>} chain directly.
+     */
+    public Optional<ProducerContext> tagsChain() {
+        return Optional.ofNullable(tagsChain);
+    }
+
     public FsyncMode fsyncMode() {
         return fsyncMode;
     }
@@ -674,13 +736,22 @@ public final class ProducerContext implements AutoCloseable {
     @Override
     public void close() throws IOException {
         IOException firstFailure = null;
-        // Close the schema-chain sibling first — it sits on its own RocksDB instance, so an
+        // Close the sibling chains first — they sit on their own RocksDB instances, so an
         // exception here must not prevent us from closing this chain's resources.
         if (schemaChain != null) {
             try {
                 schemaChain.close();
             } catch (IOException e) {
                 firstFailure = e;
+            }
+        }
+        if (tagsChain != null) {
+            try {
+                tagsChain.close();
+            } catch (IOException e) {
+                if (firstFailure == null) {
+                    firstFailure = e;
+                }
             }
         }
         try {
