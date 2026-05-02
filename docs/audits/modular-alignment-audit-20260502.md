@@ -432,3 +432,48 @@ in the local M2 cache. No hidden / undeclared dependencies.
 - `~/projects/MIGRATION_INVENTORY.md` — file-by-file destination
   mapping.
 - `~/projects/INVENTORY.md` — high-level summary table appended.
+
+### 2026-05-02 — Remediation 2 v3 applied (autonomous)
+
+**D7-CRIT-1 (onde-connect content doesn't match spec v2.3 definition)** — addressed:
+
+- Snapshot tag `pre-repositioning-2026-05-02` placed on `onde-connect`
+  (local, not pushed).
+- New repo `onde-adapters` created (BUSL 1.1, post-v1 parking) with
+  the relocated adapter content: 4 modules
+  (`adapters-core`, `adapters-postgres-cdc`, `adapters-kafka-bridge`,
+  `adapters-s3-sink`). Renames: `io.onde.connect.*` → `io.onde.adapters.*`,
+  groupId `io.onde.connect` → `io.onde.adapters`, artifactId `connect-*`
+  → `adapters-*`. Builds clean.
+- `onde-connect` emptied of old content, repositioned to cross-org
+  protocol per spec v2.3. Three placeholder modules
+  (`connect-protocol`, `connect-server`, `connect-cli`) ship today
+  with `package-info.java` and pom; week-7 implementation lands the
+  real code. Parent pom groupId normalised from `io.onde.connect` to
+  `io.onde` (D24).
+
+**Module licensing strategy** (SPEC_DECISIONS.md D21):
+
+- Open (Apache 2.0): `onde-protocol`, `onde-verify`, `onde-sdk-java`,
+  `onde-cli`.
+- Commercial (BUSL 1.1): `onde-store`, `onde-witness`, `onde-connect`,
+  `onde-adapters`, future `onde-contracts`.
+- `onde-witness` and `onde-connect` switched from Apache 2.0 to BUSL
+  1.1 in this remediation (pom `<licenses>` and README updated).
+  LICENSE.txt files deferred per SPEC_DECISIONS.md D23.
+
+**Standalone-build verification (Phase 7):** every commercial module
+builds offline (`mvn -o verify`) with only `onde-protocol` and
+`onde-verify` in local M2. No commercial module depends on another
+commercial module to build.
+
+| Module | License | Standalone build |
+| --- | --- | --- |
+| onde-store | BUSL 1.1 (pom) | 244 tests pass |
+| onde-witness | BUSL 1.1 (pom) | builds |
+| onde-connect | BUSL 1.1 (pom) | builds (placeholders) |
+| onde-adapters | BUSL 1.1 (pom) | builds (4 modules) |
+
+**Files of record:**
+- `~/projects/SPEC_DECISIONS.md` — decisions D21–D24.
+- `~/projects/INVENTORY.md` — Remediation 2 summary appended.
