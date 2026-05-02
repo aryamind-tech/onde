@@ -58,6 +58,9 @@
         <micrometer.version>1.13.6</micrometer.version>
         <commons-math3.version>3.6.1</commons-math3.version>
         <junit.version>5.11.3</junit.version>
+        <!-- onde-verify is a sibling repo (Apache 2.0). Pulled from local M2 / repo;
+             pinned independently of onde so the verifier can release on its own cadence. -->
+        <onde-verify.version>0.1.0-SNAPSHOT</onde-verify.version>
         <!-- Spring Boot 3.3.5 ships TC 1.19.8 whose embedded docker-java negotiates
              API 1.32 — too old for Docker daemon ≥ 25 (min API 1.40). Pin TC BOM. -->
         <testcontainers.version>2.0.5</testcontainers.version>
@@ -186,6 +189,15 @@
                 <groupId>io.onde</groupId>
                 <artifactId>onde-pulse</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+
+            <!-- Sister Apache-2.0 module: pure verification primitives (Merkle, .owp parser).
+                 Dependency direction is one-way: onde → onde-verify. The verifier never
+                 depends on onde, so its native/WASM portability is preserved. -->
+            <dependency>
+                <groupId>io.onde</groupId>
+                <artifactId>onde-verify</artifactId>
+                <version>${onde-verify.version}</version>
             </dependency>
 
             <!-- Test scope. -->

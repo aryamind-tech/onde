@@ -1,0 +1,379 @@
+{
+  "audit": {
+    "name": "Modular Alignment Audit",
+    "date": "2026-05-02",
+    "spec_version": "v2.3",
+    "spec_path": "docs/onde_technical_spec_v2.3.docx",
+    "repos_audited": [
+      "onde",
+      "onde-verify",
+      "onde-witness",
+      "onde-connect",
+      "onde-sdk-java",
+      "onde-cli"
+    ],
+    "repos_expected_but_absent": [
+      "onde-contracts"
+    ],
+    "repos_correctly_absent": [
+      "onde-proof"
+    ]
+  },
+  "summary": {
+    "overall_verdict": "FAIL",
+    "critical_findings": 4,
+    "must_fix_before_week_5": 4,
+    "track_and_fix": 7,
+    "spec_code_drift_detected": true,
+    "verdicts": {
+      "D1_repository_structure": "WARN",
+      "D2_dependency_direction": "FAIL",
+      "D3_api_boundary": "FAIL",
+      "D4_spec_alignment": "WARN",
+      "D5_owp_format": "DEFERRED",
+      "D6_status_flags": "WARN",
+      "D7_code_split": "FAIL",
+      "D8_cross_module_tests": "PASS_WITH_PRE_EXISTING_FAILURES"
+    }
+  },
+  "findings": [
+    {
+      "dimension": 1,
+      "verdict": "FAIL",
+      "category": "structure",
+      "severity": "critical",
+      "must_fix_before_week_5": true,
+      "id": "D1-CRIT-1",
+      "title": "onde/LICENSE.txt missing",
+      "details": "onde/README.md links to LICENSE.txt and onde/pom.xml declares BUSL 1.1, but no LICENSE or LICENSE.txt file exists at the repo root. find ~/projects/onde -maxdepth 3 -iname 'license*' returns nothing.",
+      "file": "/home/othman/projects/onde/LICENSE.txt",
+      "line": null,
+      "remediation": "Add the Business Source License 1.1 text with Additional Use Grant and Change Date populated."
+    },
+    {
+      "dimension": 1,
+      "verdict": "WARN",
+      "category": "structure",
+      "severity": "minor",
+      "must_fix_before_week_5": true,
+      "id": "D1-CRIT-2",
+      "title": "onde-contracts repository does not exist",
+      "details": "Spec v2.3 lists onde-contracts as v1 launch, week 6. Repo not bootstrapped.",
+      "file": null,
+      "line": null,
+      "remediation": "Bootstrap Apache 2.0 placeholder repo with README status line 'Status: v1 launch (week 6 work)'."
+    },
+    {
+      "dimension": 1,
+      "verdict": "WARN",
+      "category": "structure",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D1-MIN-1",
+      "title": "onde README has no explicit status line",
+      "details": "Other repos use a 'Status' section. onde/README.md does not declare its own status.",
+      "file": "/home/othman/projects/onde/README.md",
+      "line": null,
+      "remediation": "Add a '## Status' section to onde/README.md echoing 'v1 launch. BUSL 1.1.'"
+    },
+    {
+      "dimension": 1,
+      "verdict": "WARN",
+      "category": "structure",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D1-MIN-2",
+      "title": "onde-connect README has no explicit status line",
+      "details": "No 'Status' line. Plus README content describes the OLD connector framework definition, not the v2.3 cross-org-protocol definition (see D7-CRIT-1).",
+      "file": "/home/othman/projects/onde-connect/README.md",
+      "line": null,
+      "remediation": "Add status line; resolve D7-CRIT-1 first."
+    },
+    {
+      "dimension": 1,
+      "verdict": "WARN",
+      "category": "structure",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D1-MIN-3",
+      "title": "onde-connect groupId differs from other repos",
+      "details": "onde-connect uses io.onde.connect; all other repos use io.onde.",
+      "file": "/home/othman/projects/onde-connect/pom.xml",
+      "line": null,
+      "remediation": "Either keep deliberately or normalise to io.onde."
+    },
+    {
+      "dimension": 2,
+      "verdict": "FAIL",
+      "category": "deps",
+      "severity": "critical",
+      "must_fix_before_week_5": true,
+      "id": "D2-CRIT-1",
+      "title": "Apache 2.0 modules depend on BUSL onde-core (license boundary violation)",
+      "details": "onde-sdk-java/pom.xml and onde-cli/pom.xml declare compile-scope dependencies on io.onde:onde-core (BUSL). The SDK has 38 import lines reaching into io.onde.core.{event, crypto, codec, compound, lifecycle, producer}. Defeats the licence-gradient design called out in spec v2.3 Module-to-Repository Mapping.",
+      "file": "/home/othman/projects/onde-sdk-java/pom.xml",
+      "line": null,
+      "remediation": "Extract Category C primitives (EventHash, KeyFingerprint, OndeEventCodec, OndeEvent, plus referenced proto packages) from onde-core into onde-verify. Update onde-sdk-java, onde-cli, onde-server, onde-witness to depend on onde-verify for those types."
+    },
+    {
+      "dimension": 2,
+      "verdict": "WARN",
+      "category": "deps",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D2-MIN-1",
+      "title": "onde-cli pulls server-side deps on its compile classpath",
+      "details": "onde-cli compile classpath includes rocksdbjni, grpc-netty-shaded, and jetcd-core. Acceptable today (operator CLI legitimately needs these), but blocks a future native-image CLI for verifier-style subcommands.",
+      "file": "/home/othman/projects/onde-cli/pom.xml",
+      "line": null,
+      "remediation": "Defer until verifier-style subcommands need slim classpath. Plan a per-subcommand artifact split if native-image CLI is a goal."
+    },
+    {
+      "dimension": 2,
+      "verdict": "PASS",
+      "category": "deps",
+      "severity": "info",
+      "must_fix_before_week_5": false,
+      "id": "D2-INFO-1",
+      "title": "onde-verify dependency tree is minimal",
+      "details": "7 unique runtime jars: protobuf-java, jackson-dataformat-cbor + 3 jackson transitives, bcprov-jdk18on. junit-jupiter is test-only. Well below the < 15 target and < 25 hard limit. Zero forbidden deps (rocksdb / grpc / etcd / spring / netty / kafka / chronicle / mapdb).",
+      "file": null,
+      "line": null,
+      "remediation": null
+    },
+    {
+      "dimension": 2,
+      "verdict": "PASS",
+      "category": "deps",
+      "severity": "info",
+      "must_fix_before_week_5": false,
+      "id": "D2-INFO-2",
+      "title": "Witness depends on Verify one-way",
+      "details": "onde-witness dep tree shows io.onde:onde-verify as direct dep. No reverse edge from onde-verify to onde-witness.",
+      "file": null,
+      "line": null,
+      "remediation": null
+    },
+    {
+      "dimension": 2,
+      "verdict": "PASS",
+      "category": "deps",
+      "severity": "info",
+      "must_fix_before_week_5": false,
+      "id": "D2-INFO-3",
+      "title": "No repo depends on deprecated onde-proof",
+      "details": "grep -rn 'import io.onde.proof' across all repos returns zero matches.",
+      "file": null,
+      "line": null,
+      "remediation": null
+    },
+    {
+      "dimension": 3,
+      "verdict": "FAIL",
+      "category": "api",
+      "severity": "critical",
+      "must_fix_before_week_5": true,
+      "id": "D3-CRIT-1",
+      "title": "Crypto primitives (T28 Security Model) live in BUSL onde-core, not Apache 2.0 onde-verify",
+      "details": "SignatureVerifier, KeyFingerprint, EventSigner, KeyManager, NodeIdentity, EventHash, OndeEventCodec all live in onde-core (BUSL). Audit prompt explicitly enumerates these as types onde-verify must expose. Imported by onde-sdk-java (Apache 2.0), creating the licence violation noted in D2-CRIT-1.",
+      "file": "/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/crypto/",
+      "line": null,
+      "remediation": "Same as D2-CRIT-1: relocate primitives to onde-verify."
+    },
+    {
+      "dimension": 3,
+      "verdict": "WARN",
+      "category": "api",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D3-MIN-1",
+      "title": "onde-server packages do not separate public from internal",
+      "details": "onde-server has packages coordination, sharding, health, detection, migration, read, replication. None named 'internal'. As gRPC service definitions become public API, the rest of the surface should be opaque.",
+      "file": "/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/",
+      "line": null,
+      "remediation": "Introduce the io.onde.server.internal.* convention while the surface is small."
+    },
+    {
+      "dimension": 4,
+      "verdict": "WARN",
+      "category": "spec",
+      "severity": "critical",
+      "must_fix_before_week_5": true,
+      "id": "D4-CRIT-1",
+      "title": "T28 Security Model primitives mis-located",
+      "details": "T28 is annotated cross-cutting in spec v2.3, primitives expected in onde-verify. Reality: primitives in BUSL onde-core. Same fix as D3-CRIT-1.",
+      "file": null,
+      "line": null,
+      "remediation": "Resolve D3-CRIT-1."
+    },
+    {
+      "dimension": 4,
+      "verdict": "PASS",
+      "category": "spec",
+      "severity": "info",
+      "must_fix_before_week_5": false,
+      "id": "D4-INFO-1",
+      "title": "Replication and active-set invariants well-covered",
+      "details": "I-AS-1..4, I-3N-1, I-3N-2 implemented in onde-server/coordination and onde-server/replication. Tests in MultiBackupReplicationManagerTest, ThreeNodeClusterIntegrationTest, ConfigValidationTest.",
+      "file": null,
+      "line": null,
+      "remediation": null
+    },
+    {
+      "dimension": 5,
+      "verdict": "DEFERRED",
+      "category": "owp",
+      "severity": "info",
+      "must_fix_before_week_5": false,
+      "id": "D5-DEFERRED",
+      "title": "Cannot audit .owp format compatibility until OWP_SPECIFICATION.md exists (week 5)",
+      "details": "Spec v2.3 explicitly states OWP_SPECIFICATION.md will be written in week 5. onde-verify carries the canonical Protobuf3 schema and owp_header.proto descriptor; protoc generates correctly. Test vectors, round-trip checks, native-image compatibility all wait on week 5.",
+      "file": null,
+      "line": null,
+      "remediation": "Re-audit this dimension after week 5 starts."
+    },
+    {
+      "dimension": 6,
+      "verdict": "WARN",
+      "category": "status",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D6-MIN-1",
+      "title": "onde and onde-connect READMEs lack explicit status lines",
+      "details": "Other repos use an explicit '## Status' section. onde and onde-connect do not.",
+      "file": null,
+      "line": null,
+      "remediation": "Add a '## Status' section to each, echoing the spec v2.3 Module-to-Repository Mapping value."
+    },
+    {
+      "dimension": 7,
+      "verdict": "FAIL",
+      "category": "split",
+      "severity": "critical",
+      "must_fix_before_week_5": true,
+      "id": "D7-CRIT-1",
+      "title": "onde-connect repo content does not match spec v2.3 definition",
+      "details": "Spec v2.3 says 'Onde Connect. Cross-organization protocol. Enables verifiable event exchange between organizations that don't trust each other. Uses .owp as the wire format.' Repo content describes the OLD definition: connect-postgres-cdc (Debezium), connect-kafka-bridge, connect-s3-sink — adapters and sinks for existing systems, not cross-org protocol modules.",
+      "file": "/home/othman/projects/onde-connect/",
+      "line": null,
+      "remediation": "Decision required: (A) spec-conforming — relocate current adapter content (e.g., to onde-adapters), bootstrap connect-protocol/, connect-server/, connect-cli/ placeholders for week 7. Or (B) spec-amending — keep current content, amend spec v2.3 to define onde-connect as integration adapter framework, find a different home for cross-org-protocol work."
+    },
+    {
+      "dimension": 7,
+      "verdict": "PASS",
+      "category": "split",
+      "severity": "info",
+      "must_fix_before_week_5": false,
+      "id": "D7-INFO-1",
+      "title": "Proof split (onde-proof → onde-verify + onde-witness) is clean",
+      "details": "INVENTORY.md exists. All onde-proof files accounted for. No file duplicated across onde-verify and onde-witness. onde-proof deprecated location removed. Witness depends on verify one-way (mvn dependency:tree confirms). Package renames complete: zero io.onde.proof.* imports anywhere.",
+      "file": "/home/othman/projects/INVENTORY.md",
+      "line": null,
+      "remediation": null
+    },
+    {
+      "dimension": 7,
+      "verdict": "INFO",
+      "category": "split",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D7-INFO-2",
+      "title": "INVENTORY.md should be extended once D7-CRIT-1 resolves",
+      "details": "Current INVENTORY.md captures the proof split only. Connect repositioning, when it happens, should be recorded similarly.",
+      "file": "/home/othman/projects/INVENTORY.md",
+      "line": null,
+      "remediation": "Append a connect-repositioning section once D7-CRIT-1 path is chosen."
+    },
+    {
+      "dimension": 8,
+      "verdict": "PASS",
+      "category": "tests",
+      "severity": "info",
+      "must_fix_before_week_5": false,
+      "id": "D8-INFO-1",
+      "title": "Build status — three repos green, two pre-existing failures unrelated to split",
+      "details": "onde-verify, onde-witness, onde-sdk-java, onde-connect: BUILD SUCCESS. onde-cli: BUILD FAILURE due to spotless violation in untracked in-progress MigrateCommand.java. onde: BUILD FAILURE due to ReadCacheTest 1 failure + checkstyle violation in untracked OndeMigrationServiceImpl.java:261. Both onde-cli and onde failures pre-existed the audit and are documented in ~/projects/SPEC_DECISIONS.md D9 and D12.",
+      "file": null,
+      "line": null,
+      "remediation": "Track via in-progress migration / spotless work; not blocking the audit verdict."
+    },
+    {
+      "dimension": 8,
+      "verdict": "WARN",
+      "category": "tests",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D8-MIN-1",
+      "title": "End-to-end .owp round-trip test does not exist",
+      "details": "Producer (onde-sdk-java) → Onde Store (onde-server) → .owp generation → onde-verify verification round-trip is missing. Expected — week 5 implements it.",
+      "file": null,
+      "line": null,
+      "remediation": "Add when week 5 lands."
+    },
+    {
+      "dimension": 8,
+      "verdict": "WARN",
+      "category": "tests",
+      "severity": "minor",
+      "must_fix_before_week_5": false,
+      "id": "D8-MIN-2",
+      "title": "SDK ↔ verify hash construction parity test does not exist",
+      "details": "SDK uses io.onde.core.crypto and io.onde.core.event.EventHash directly; until D3-CRIT-1 resolves, the parity test cannot exist (the SDK and onde-verify cannot share types).",
+      "file": null,
+      "line": null,
+      "remediation": "Add after D3-CRIT-1 fix lands."
+    }
+  ],
+  "decision_points_for_human": [
+    {
+      "id": "DP-1",
+      "question": "Connect spec-conforming or spec-amending?",
+      "context": "D7-CRIT-1. Current onde-connect contains old-definition adapter modules; spec v2.3 calls for cross-org protocol.",
+      "options": [
+        "Spec-conforming: relocate current content, bootstrap connect-protocol/connect-server/connect-cli placeholders.",
+        "Spec-amending: keep current content, amend spec v2.3 to define onde-connect as integration adapter framework."
+      ]
+    },
+    {
+      "id": "DP-2",
+      "question": "Where do extracted Category C primitives land?",
+      "context": "D2/D3/D4-CRIT-1. EventHash, KeyFingerprint, SignatureVerifier, OndeEventCodec etc. need to leave BUSL onde-core.",
+      "options": [
+        "Single module: onde-verify itself (audit prompt's wording suggests this).",
+        "Separate module: e.g., onde-core-shared with Apache 2.0 license."
+      ]
+    },
+    {
+      "id": "DP-3",
+      "question": "onde-cli server-deps boundary?",
+      "context": "D2-MIN-1. onde-cli compile classpath has rocksdb/grpc/jetcd; verifier-style subcommands could live behind a slim-classpath boundary if a native-image CLI is a goal.",
+      "options": [
+        "Plan the split now (per-subcommand artifacts).",
+        "Accept the heavy classpath; revisit if/when native CLI is needed."
+      ]
+    },
+    {
+      "id": "DP-4",
+      "question": "onde-server internal package convention?",
+      "context": "D3-MIN-1.",
+      "options": [
+        "Introduce io.onde.server.internal.* now while surface is small.",
+        "Wait until public gRPC API stabilises."
+      ]
+    }
+  ],
+  "methodology": {
+    "spec_extraction": "python3 zipfile reading word/document.xml from .docx, regex strip of XML tags",
+    "tools": [
+      "mvn dependency:tree",
+      "grep -rn / grep -rln",
+      "find",
+      "ls"
+    ],
+    "code_modified": false,
+    "build_commands_run": [
+      "mvn -B -ntp clean install (onde-verify, onde-witness)",
+      "mvn -B -ntp clean verify (onde-sdk-java, onde-cli, onde-connect, onde)"
+    ]
+  }
+}

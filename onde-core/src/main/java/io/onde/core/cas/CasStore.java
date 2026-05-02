@@ -44,6 +44,11 @@ import org.rocksdb.WriteOptions;
  *   <li>{@code cf_segments} — segment metadata Protobuf records (see {@link
  *       io.onde.core.cas.proto.SegmentMetadata}). No public methods in this prompt; will be wired
  *       up when segment rollover lands.
+ *   <li>{@code cf_merkle_nodes} — segment Merkle tree nodes. Key format {@code
+ *       producerId/shardId/segmentId/level/index} (UTF-8); value is a 32-byte SHA-256 hash. The
+ *       full internal node set is stored at segment-seal time so an O(log N) inclusion path can be
+ *       served indefinitely afterwards by reading log(N) keys (T18.5.2). Used by {@code
+ *       io.onde.server.merkle.SegmentMerkleTree}; no direct public methods on this class.
  *   <li>{@code cf_degradation} — DEGRADED-window metadata per event (T5 §10.3, T6 §11.1).
  *   <li>{@code cf_active_set_meta} — per-event active-set metadata (T6 §10.3, prompt 02.07b).
  *   <li>{@code cf_schemas} — schema-hash → SchemaEvent payload bytes (T26, prompt 04.01).
@@ -70,6 +75,7 @@ public class CasStore implements AutoCloseable {
     private static final String CF_HEADS = "cf_heads";
     private static final String CF_DEDUP = "cf_dedup";
     private static final String CF_SEGMENTS = "cf_segments";
+    private static final String CF_MERKLE_NODES = "cf_merkle_nodes";
     private static final String CF_DEGRADATION = "cf_degradation";
     private static final String CF_ACTIVE_SET_META = "cf_active_set_meta";
     private static final String CF_SCHEMAS = "cf_schemas";
@@ -79,6 +85,7 @@ public class CasStore implements AutoCloseable {
     private final ColumnFamilyHandle headsCf;
     private final ColumnFamilyHandle dedupCf;
     private final ColumnFamilyHandle segmentsCf;
+    private final ColumnFamilyHandle merkleNodesCf;
     private final ColumnFamilyHandle degradationCf;
     private final ColumnFamilyHandle activeSetMetaCf;
     private final ColumnFamilyHandle schemasCf;
@@ -112,6 +119,8 @@ public class CasStore implements AutoCloseable {
                         new ColumnFamilyDescriptor(
                                 CF_SEGMENTS.getBytes(StandardCharsets.UTF_8), cfOptions),
                         new ColumnFamilyDescriptor(
+                                CF_MERKLE_NODES.getBytes(StandardCharsets.UTF_8), cfOptions),
+                        new ColumnFamilyDescriptor(
                                 CF_DEGRADATION.getBytes(StandardCharsets.UTF_8), cfOptions),
                         new ColumnFamilyDescriptor(
                                 CF_ACTIVE_SET_META.getBytes(StandardCharsets.UTF_8), cfOptions),
@@ -135,9 +144,10 @@ public class CasStore implements AutoCloseable {
         this.headsCf = handles.get(1);
         this.dedupCf = handles.get(2);
         this.segmentsCf = handles.get(3);
-        this.degradationCf = handles.get(4);
-        this.activeSetMetaCf = handles.get(5);
-        this.schemasCf = handles.get(6);
+        this.merkleNodesCf = handles.get(4);
+        this.degradationCf = handles.get(5);
+        this.activeSetMetaCf = handles.get(6);
+        this.schemasCf = handles.get(7);
         this.writeOptions = new WriteOptions();
         this.readOptions = new ReadOptions();
     }
@@ -359,6 +369,63 @@ public class CasStore implements AutoCloseable {
         return true;
     }
 
+    // ----- cf_merkle_nodes — segment Merkle tree nodes (T18.5, prompt 05.01) -----
+
+    /**
+     * Persist one Merkle tree node. The {@code key} is composed by {@link #merkleNodeKey(String,
+     * int, long, int, long)}. Idempotent — written once at segment seal, never modified.
+     */
+    public void putMerkleNode(byte[] key, byte[] hash) {
+        ensureOpen();
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(hash, "hash");
+        if (hash.length != EventHash.LENGTH) {
+            throw new IllegalArgumentException(
+                    "merkle node hash must be " + EventHash.LENGTH + " bytes, got " + hash.length);
+        }
+        try {
+            db.put(merkleNodesCf, writeOptions, key, hash);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("putMerkleNode failed", e);
+        }
+    }
+
+    /** Read a single Merkle node by key. */
+    public Optional<byte[]> getMerkleNode(byte[] key) {
+        ensureOpen();
+        Objects.requireNonNull(key, "key");
+        try {
+            byte[] value = db.get(merkleNodesCf, key);
+            return value == null ? Optional.empty() : Optional.of(value);
+        } catch (RocksDBException e) {
+            throw new CasStoreException("getMerkleNode failed", e);
+        }
+    }
+
+    /**
+     * Build the cf_merkle_nodes key. Layout: {@code producerId/shardId/segmentId/level/index} with
+     * segmentId, level, and index zero-padded so RocksDB's lexicographic iteration matches numeric
+     * order (T18.5.2).
+     */
+    public static byte[] merkleNodeKey(
+            String producerId, int shardId, long segmentId, int level, long index) {
+        Objects.requireNonNull(producerId, "producerId");
+        if (shardId < 0 || segmentId < 0 || level < 0 || index < 0) {
+            throw new IllegalArgumentException(
+                    "shardId/segmentId/level/index must be non-negative");
+        }
+        return (producerId
+                        + "/"
+                        + shardId
+                        + "/"
+                        + String.format("%016d", segmentId)
+                        + "/"
+                        + String.format("%04d", level)
+                        + "/"
+                        + String.format("%016d", index))
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
     // ----- cf_degradation — DEGRADED window metadata (T5 §10.3, T6 §11.1) -----
 
     /**
@@ -558,6 +625,7 @@ public class CasStore implements AutoCloseable {
         closeQuietly(schemasCf);
         closeQuietly(activeSetMetaCf);
         closeQuietly(degradationCf);
+        closeQuietly(merkleNodesCf);
         closeQuietly(segmentsCf);
         closeQuietly(dedupCf);
         closeQuietly(headsCf);

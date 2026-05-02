@@ -32,6 +32,15 @@
             <artifactId>onde-core</artifactId>
         </dependency>
 
+        <!-- onde-verify supplies the canonical Merkle primitives (computeRoot,
+             verifyInclusion). SegmentMerkleTree wraps these with segment I/O and
+             RocksDB persistence; the math itself is shared with the standalone
+             verifier so producer and verifier cannot disagree by construction. -->
+        <dependency>
+            <groupId>io.onde</groupId>
+            <artifactId>onde-verify</artifactId>
+        </dependency>
+
         <!-- Protobuf runtime for the generated message classes. -->
         <dependency>
             <groupId>com.google.protobuf</groupId>
