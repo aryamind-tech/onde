@@ -376,3 +376,59 @@ The following findings require human decision before remediation can proceed:
 2. **Where do extracted Category C primitives land** (D2/D3/D4-CRIT-1): single Apache 2.0 module (`onde-verify` itself) or separate `onde-core-shared` module — both work, the audit prompt's wording suggests the former.
 3. **`onde-cli` server-deps boundary** (D2-MIN-1): is a future native-image CLI a goal? If yes, plan the split now; if no, accept the heavy classpath.
 4. **`onde-server` `internal` package convention** (D3-MIN-1): introduce now or wait until the public gRPC API stabilises?
+
+---
+
+## Remediation Status
+
+### 2026-05-02 — Remediation 1 v3 applied (autonomous)
+
+**D2-CRIT-1, D3-CRIT-1, D4-CRIT-1 (license-boundary violation between Apache 2.0 modules and BUSL onde-core)** — substantially addressed:
+
+- `onde-core` extracted as a separate Apache 2.0 repository, renamed
+  to `onde-protocol`. 27 source files + 10 tests + 5 .proto files
+  with `io.onde.core.*` → `io.onde.protocol.*` rewrite. 71 tests
+  pass.
+- `onde-server` extracted as a separate BUSL 1.1 repository, renamed
+  to `onde-store`. 81 source files plus 20 server-side files from
+  the old onde-core (CasStore, SegmentManager, ProducerContext,
+  server-side crypto, the registries that drive ProducerContext)
+  with `io.onde.server.*` → `io.onde.store.*` and
+  `io.onde.core.*` → `io.onde.{protocol,store}.*` rewrites. 244
+  tests pass.
+- `onde-verify` gained `ChainVerifier`, `ChainVerificationResult`,
+  `SignatureVerifier` from the old onde-core, now properly Apache 2.0
+  alongside the existing `MerkleTree`. 26 tests pass.
+- `onde-sdk-java`, `onde-cli`, `onde-witness`, `onde-connect`
+  imports rewritten. All build standalone and tests pass (27, 9,
+  build-only, build-only respectively).
+
+**Carry-over residual violation (SPEC_DECISIONS.md D20):**
+`onde-sdk-java` and `onde-cli` still depend on
+`io.onde:store-server` (BUSL) at compile time because they wrap
+server-side `ProducerContext` and `KeyManager`. The narrow scope
+remaining is tagged for a follow-up remediation that extracts
+`ProducerContext` (and its registries) into an interface in
+onde-protocol with the impl staying in onde-store. Apache 2.0 →
+Apache 2.0 deps are now fully clean.
+
+**Spec rename (Onde Core → Onde Protocol):** SPEC_DECISIONS.md D19
+records the in-place update plan for spec v2.3. Mechanical docx XML
+manipulation deferred to user — the rename is captured in
+spec-v2.3-changelog.md as a post-publication clarification.
+
+**Phase 7 decision (D16):** `onde` repo retained as meta/docs.
+`onde-pulse/` and `onde-integration-tests/` were empty stubs at the
+time of extraction; both removed. They will be re-bootstrapped
+under `onde-store/` when actual content lands.
+
+**Standalone build verification (Phase 9):** every module builds and
+tests pass with `mvn -o` (offline) when its declared Onde deps are
+in the local M2 cache. No hidden / undeclared dependencies.
+
+**Files of record:**
+- `~/projects/SPEC_DECISIONS.md` — decisions D13–D20 covering
+  the remediation.
+- `~/projects/MIGRATION_INVENTORY.md` — file-by-file destination
+  mapping.
+- `~/projects/INVENTORY.md` — high-level summary table appended.

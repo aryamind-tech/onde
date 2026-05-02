@@ -12,26 +12,28 @@
 
     <name>Onde</name>
     <description>
-        Onde is a cryptographic event store: producer-owned, hash-chained,
-        verifiable. The commercial core (BUSL 1.1) — onde-core, onde-server,
-        onde-pulse, onde-integration-tests.
+        Onde meta-repository — project-level documentation, ADRs, audit
+        reports, and the technical specification. Per Remediation 1 v3
+        (audit D2-CRIT-1) the protocol layer was extracted to
+        onde-protocol (Apache 2.0) and the server to onde-store (BUSL).
+        This repo no longer contains code modules; build artifacts live
+        in their respective repositories.
     </description>
-    <url>https://github.com/onde/onde</url>
+    <url>https://github.com/onde-io/onde</url>
 
     <licenses>
         <license>
             <name>Business Source License 1.1</name>
             <url>https://mariadb.com/bsl11/</url>
             <distribution>repo</distribution>
+            <comments>Applies to historical commits prior to Remediation 1 v3.
+                The current contents (docs only) are not licensed code.</comments>
         </license>
     </licenses>
 
-    <modules>
-        <module>onde-core</module>
-        <module>onde-server</module>
-        <module>onde-pulse</module>
-        <module>onde-integration-tests</module>
-    </modules>
+    <!-- No modules: code extracted to sibling repositories per audit D2-CRIT-1.
+         See INVENTORY.md and SPEC_DECISIONS.md (D13–D20) for the rationale. -->
+    <modules/>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
