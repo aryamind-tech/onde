@@ -30,6 +30,8 @@ import io.onde.server.health.DiskFullException;
 import io.onde.server.health.DiskSpaceGuard;
 import io.onde.server.health.NodeHealthState;
 import io.onde.server.health.NodeNotWritableException;
+import io.onde.server.migration.MigrationFreeze;
+import io.onde.server.migration.MigrationFreezeException;
 import io.onde.server.read.PullHandler;
 import io.onde.server.replication.GracePeriodManager;
 import io.onde.server.replication.MultiBackupReplicationManager;
@@ -81,6 +83,7 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
     private final ActiveSetMembershipCheck membershipCheck;
     private final DiskSpaceGuard diskSpaceGuard;
     private final NodeHealthState nodeHealth;
+    private final MigrationFreeze migrationFreeze;
     private final Duration replicationTimeout;
     private final PullHandler pullHandler;
 
@@ -89,6 +92,37 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
 
     public OndeNodeServiceImpl(ProducerContext producer, HybridLogicalClock clock) {
         this(producer, clock, null, null, null, DEFAULT_REPLICATION_TIMEOUT, null);
+    }
+
+    /**
+     * Migration-aware constructor (T15, prompt 04.05). Wires the per-node {@link MigrationFreeze}
+     * so the append path bounces writes once the source has entered the FREEZING phase.
+     */
+    public OndeNodeServiceImpl(
+            ProducerContext producer,
+            HybridLogicalClock clock,
+            ReplicationStreamClient replication,
+            GracePeriodManager gracePeriod,
+            MultiBackupReplicationManager multiBackup,
+            PrimarySelfCheck selfCheck,
+            ActiveSetMembershipCheck membershipCheck,
+            DiskSpaceGuard diskSpaceGuard,
+            NodeHealthState nodeHealth,
+            MigrationFreeze migrationFreeze,
+            Duration replicationTimeout,
+            PullHandler pullHandler) {
+        this.producer = Objects.requireNonNull(producer, "producer");
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.replication = replication;
+        this.gracePeriod = gracePeriod;
+        this.multiBackup = multiBackup;
+        this.selfCheck = selfCheck;
+        this.membershipCheck = membershipCheck;
+        this.diskSpaceGuard = diskSpaceGuard;
+        this.nodeHealth = nodeHealth;
+        this.migrationFreeze = migrationFreeze;
+        this.replicationTimeout = Objects.requireNonNull(replicationTimeout, "replicationTimeout");
+        this.pullHandler = pullHandler;
     }
 
     /**
@@ -171,17 +205,19 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
             NodeHealthState nodeHealth,
             Duration replicationTimeout,
             PullHandler pullHandler) {
-        this.producer = Objects.requireNonNull(producer, "producer");
-        this.clock = Objects.requireNonNull(clock, "clock");
-        this.replication = replication;
-        this.gracePeriod = gracePeriod;
-        this.multiBackup = multiBackup;
-        this.selfCheck = selfCheck;
-        this.membershipCheck = membershipCheck;
-        this.diskSpaceGuard = diskSpaceGuard;
-        this.nodeHealth = nodeHealth;
-        this.replicationTimeout = Objects.requireNonNull(replicationTimeout, "replicationTimeout");
-        this.pullHandler = pullHandler;
+        this(
+                producer,
+                clock,
+                replication,
+                gracePeriod,
+                multiBackup,
+                selfCheck,
+                membershipCheck,
+                diskSpaceGuard,
+                nodeHealth,
+                /* migrationFreeze */ null,
+                replicationTimeout,
+                pullHandler);
     }
 
     @Override
@@ -253,6 +289,22 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
 
             WriteResult result;
             synchronized (writeLock) {
+                // Migration freeze (T15, prompt 04.05) — checked INSIDE the writer lock so the
+                // freeze→drain handshake (see freezeAndDrain) is race-free: once the orchestrator
+                // takes the lock and flips the flag, every future acquirer sees frozen=true here
+                // and bounces before any writeEvent runs.
+                if (migrationFreeze != null) {
+                    try {
+                        migrationFreeze.enforceWritable();
+                    } catch (MigrationFreezeException e) {
+                        response.onError(
+                                Status.FAILED_PRECONDITION
+                                        .withDescription(MigrationFreezeException.FREEZE_DETAIL)
+                                        .withCause(e)
+                                        .asRuntimeException());
+                        return;
+                    }
+                }
                 result = producer.writeEvent(payload, token);
             }
 
@@ -352,6 +404,21 @@ public final class OndeNodeServiceImpl extends OndeNodeServiceGrpc.OndeNodeServi
                                             + ")")
                             .withCause(t)
                             .asRuntimeException());
+        }
+    }
+
+    /**
+     * Atomically flip the migration freeze flag while holding the writer lock (T15, prompt 04.05).
+     * Combined with the in-lock {@link MigrationFreeze#enforceWritable()} check on the append path,
+     * this guarantees the freeze→drain handshake: any in-flight {@code writeEvent} runs to
+     * completion (it already holds the lock); subsequent acquirers observe {@code frozen=true} and
+     * bounce. Called by {@link io.onde.server.migration.MigrationOrchestrator} on the
+     * {@code IDLE → FREEZING} transition.
+     */
+    public void freezeAndDrain(MigrationFreeze freeze) {
+        Objects.requireNonNull(freeze, "freeze");
+        synchronized (writeLock) {
+            freeze.freeze();
         }
     }
 

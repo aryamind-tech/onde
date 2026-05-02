@@ -14,9 +14,12 @@ import io.onde.core.producer.ProducerContext;
 import io.onde.core.time.HybridLogicalClock;
 import io.onde.server.coordination.ActiveSetManager;
 import io.onde.server.coordination.ActiveSetMembershipCheck;
+import io.onde.server.coordination.CoordinationStore;
 import io.onde.server.coordination.PrimarySelfCheck;
 import io.onde.server.health.DiskSpaceGuard;
 import io.onde.server.health.NodeHealthState;
+import io.onde.server.migration.MigrationRegistry;
+import io.onde.server.migration.OndeMigrationServiceImpl;
 import io.onde.server.read.PullHandler;
 import io.onde.server.read.ReadCache;
 import io.onde.server.replication.GracePeriodManager;
@@ -193,7 +196,7 @@ public final class OndeNodeServer implements AutoCloseable {
             Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
             PrimarySelfCheck selfCheck)
             throws IOException {
-        return start(config, replication, gpmFactory, mbrmFactory, selfCheck, null);
+        return start(config, replication, gpmFactory, mbrmFactory, selfCheck, null, null);
     }
 
     /**
@@ -212,7 +215,27 @@ public final class OndeNodeServer implements AutoCloseable {
                 null,
                 Objects.requireNonNull(managerFactory, "managerFactory"),
                 null,
-                Objects.requireNonNull(activeSetManager, "activeSetManager"));
+                Objects.requireNonNull(activeSetManager, "activeSetManager"),
+                null);
+    }
+
+    /**
+     * Migration-enabled variant (T15, prompt 04.05). Wires both halves of the migration protocol —
+     * the source-side {@code Migrate} handler and the target-side {@code Transfer} handler — onto
+     * the same gRPC server, plus the {@link MigrationRegistry} that the append path consults to
+     * bounce writes during FREEZING. Pass {@code coord} so the orchestrator can take the etcd
+     * lock + run the CAS that promotes the target.
+     */
+    public static OndeNodeServer startWithMigration(
+            OndeNodeServerConfig config, CoordinationStore coord) throws IOException {
+        return start(
+                config,
+                /* replication */ null,
+                /* gpmFactory */ null,
+                /* mbrmFactory */ null,
+                /* selfCheck */ null,
+                /* activeSetManager */ null,
+                Objects.requireNonNull(coord, "coord"));
     }
 
     private static OndeNodeServer start(
@@ -221,7 +244,8 @@ public final class OndeNodeServer implements AutoCloseable {
             Function<ProducerContext, GracePeriodManager> gpmFactory,
             Function<ProducerContext, MultiBackupReplicationManager> mbrmFactory,
             PrimarySelfCheck selfCheck,
-            ActiveSetManager activeSetManager)
+            ActiveSetManager activeSetManager,
+            CoordinationStore migrationCoord)
             throws IOException {
         Objects.requireNonNull(config, "config");
         if (config.tlsEnabled()) {
@@ -321,6 +345,10 @@ public final class OndeNodeServer implements AutoCloseable {
                         ? null
                         : ActiveSetMembershipCheck.create(activeSetManager, config.nodeId());
 
+        // Migration wiring (T15, prompt 04.05). When a CoordinationStore is provided the per-node
+        // MigrationRegistry is created so the append path can consult its freeze flag, and the
+        // OndeMigrationService is registered alongside the OndeNodeService on the same gRPC server.
+        MigrationRegistry migrationRegistry = migrationCoord == null ? null : new MigrationRegistry();
         OndeNodeServiceImpl service =
                 new OndeNodeServiceImpl(
                         producer,
@@ -332,6 +360,7 @@ public final class OndeNodeServer implements AutoCloseable {
                         membershipCheck,
                         diskSpaceGuard,
                         nodeHealth,
+                        migrationRegistry == null ? null : migrationRegistry.freeze(),
                         OndeNodeServiceImpl.DEFAULT_REPLICATION_TIMEOUT,
                         pullHandler);
 
@@ -340,14 +369,31 @@ public final class OndeNodeServer implements AutoCloseable {
         // on disk fsync) merely unmounts the VT; it never starves the carrier pool.
         ExecutorService handlerExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+        OndeMigrationServiceImpl migrationService = null;
+        if (migrationCoord != null) {
+            java.nio.file.Path stagingRoot = config.dataDir().resolve("migration-staging");
+            java.nio.file.Files.createDirectories(stagingRoot);
+            migrationService =
+                    new OndeMigrationServiceImpl(
+                            migrationCoord,
+                            service,
+                            producer,
+                            migrationRegistry,
+                            config.nodeId(),
+                            config.shardId(),
+                            stagingRoot);
+        }
+
         Server grpcServer;
         try {
-            grpcServer =
+            NettyServerBuilder serverBuilder =
                     NettyServerBuilder.forPort(config.port())
                             .addService(service)
-                            .executor(handlerExecutor)
-                            .build()
-                            .start();
+                            .executor(handlerExecutor);
+            if (migrationService != null) {
+                serverBuilder.addService(migrationService);
+            }
+            grpcServer = serverBuilder.build().start();
         } catch (IOException | RuntimeException e) {
             handlerExecutor.shutdownNow();
             try {

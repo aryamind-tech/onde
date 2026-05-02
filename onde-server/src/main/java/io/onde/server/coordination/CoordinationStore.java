@@ -140,4 +140,43 @@ public interface CoordinationStore {
     default AutoCloseable watchActiveSet(String producerId, Consumer<ActiveSet> onChange) {
         throw new UnsupportedOperationException("watchActiveSet not implemented");
     }
+
+    // -------------------------------------------------------------------------
+    // Migration lock (prompt 04.05) — one in-flight migration per producer
+    // -------------------------------------------------------------------------
+
+    /**
+     * Try to acquire an exclusive migration lock for {@code producerId}. Returns the lock token
+     * (an opaque string the caller passes to {@link #releaseMigrationLock}) on success, or {@link
+     * Optional#empty()} if another node already holds the lock.
+     *
+     * <p>Stored at {@code /onde/migrations/{producerId}}. Production implementations attach an
+     * etcd lease so the lock auto-expires if the holder crashes; in-memory implementations rely
+     * on explicit {@link #releaseMigrationLock} calls.
+     *
+     * @param producerId the producer being migrated
+     * @param holderNodeId node id requesting the lock — recorded in the lock value for diagnostics
+     * @param ttl lock lease — production sets a lease with this TTL; in-memory ignores
+     */
+    default Optional<String> tryAcquireMigrationLock(
+            String producerId, String holderNodeId, java.time.Duration ttl) {
+        throw new UnsupportedOperationException("tryAcquireMigrationLock not implemented");
+    }
+
+    /**
+     * Release a previously-acquired migration lock. No-op if the lock has already expired or was
+     * acquired by a different node.
+     */
+    default void releaseMigrationLock(String producerId, String lockToken) {
+        throw new UnsupportedOperationException("releaseMigrationLock not implemented");
+    }
+
+    /**
+     * Look up the current migration lock holder for {@code producerId}, if any. Used by the
+     * source's pre-flight check so a CLI invocation that races with another migration receives a
+     * clear "already in flight" error rather than a generic CAS failure.
+     */
+    default Optional<String> currentMigrationLockHolder(String producerId) {
+        throw new UnsupportedOperationException("currentMigrationLockHolder not implemented");
+    }
 }

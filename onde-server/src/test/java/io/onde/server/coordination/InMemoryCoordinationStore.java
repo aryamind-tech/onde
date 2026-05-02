@@ -244,4 +244,52 @@ public class InMemoryCoordinationStore implements CoordinationStore {
             }
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Migration lock (prompt 04.05)
+    // -------------------------------------------------------------------------
+
+    private final java.util.Map<String, MigrationLockEntry> migrationLocks =
+            new ConcurrentHashMap<>();
+
+    private record MigrationLockEntry(String token, String holderNodeId) {}
+
+    @Override
+    public Optional<String> tryAcquireMigrationLock(
+            String producerId, String holderNodeId, java.time.Duration ttl) {
+        if (unavailable.get()) {
+            throw new EtcdUnavailableException("simulated outage", new RuntimeException());
+        }
+        String token = java.util.UUID.randomUUID().toString();
+        MigrationLockEntry entry = new MigrationLockEntry(token, holderNodeId);
+        MigrationLockEntry prior = migrationLocks.putIfAbsent(producerId, entry);
+        if (prior != null) {
+            return Optional.empty();
+        }
+        return Optional.of(token);
+    }
+
+    @Override
+    public void releaseMigrationLock(String producerId, String lockToken) {
+        if (unavailable.get()) {
+            throw new EtcdUnavailableException("simulated outage", new RuntimeException());
+        }
+        migrationLocks.compute(
+                producerId,
+                (k, current) -> {
+                    if (current == null || !current.token().equals(lockToken)) {
+                        return current;
+                    }
+                    return null;
+                });
+    }
+
+    @Override
+    public Optional<String> currentMigrationLockHolder(String producerId) {
+        if (unavailable.get()) {
+            throw new EtcdUnavailableException("simulated outage", new RuntimeException());
+        }
+        MigrationLockEntry entry = migrationLocks.get(producerId);
+        return entry == null ? Optional.empty() : Optional.of(entry.holderNodeId());
+    }
 }

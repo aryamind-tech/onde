@@ -651,6 +651,133 @@ public final class EtcdCoordinator implements CoordinationStore, AutoCloseable {
     // Lifecycle / helpers
     // -------------------------------------------------------------------------
 
+    // -------------------------------------------------------------------------
+    // Migration lock (prompt 04.05)
+    // -------------------------------------------------------------------------
+
+    /**
+     * In-process map from {@code lock-token → leaseId} so {@link #releaseMigrationLock} can revoke
+     * the etcd lease (and therefore release the lock key) without re-reading the lock value. The
+     * lock token is the source of truth — etcd may still hold a stale entry under TTL race
+     * conditions, but the holder's revoke call clears it deterministically.
+     */
+    private final java.util.Map<String, Long> migrationLockLeases =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    @Override
+    public Optional<String> tryAcquireMigrationLock(
+            String producerId, String holderNodeId, Duration ttl) {
+        Objects.requireNonNull(producerId, "producerId");
+        Objects.requireNonNull(holderNodeId, "holderNodeId");
+        Objects.requireNonNull(ttl, "ttl");
+        if (ttl.isZero() || ttl.isNegative()) {
+            throw new IllegalArgumentException("ttl must be positive");
+        }
+        ByteSequence key = migrationLockKey(producerId);
+        String token = java.util.UUID.randomUUID().toString();
+        ByteSequence value =
+                ByteSequence.from(
+                        (holderNodeId + ":" + token).getBytes(StandardCharsets.UTF_8));
+        try {
+            long leaseId =
+                    client.getLeaseClient()
+                            .grant(ttl.toSeconds())
+                            .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                            .getID();
+            PutOption putOpt = PutOption.builder().withLeaseId(leaseId).build();
+            TxnResponse resp =
+                    client.getKVClient()
+                            .txn()
+                            .If(new Cmp(key, Cmp.Op.EQUAL, CmpTarget.modRevision(0)))
+                            .Then(Op.put(key, value, putOpt))
+                            .commit()
+                            .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
+            if (!resp.isSucceeded()) {
+                // Another holder already has the lock — revoke our just-granted lease so we
+                // don't leak it on the server side.
+                client.getLeaseClient().revoke(leaseId);
+                return Optional.empty();
+            }
+            migrationLockLeases.put(token, leaseId);
+            return Optional.of(token);
+        } catch (TimeoutException | ExecutionException e) {
+            markFailure();
+            throw new EtcdUnavailableException(
+                    "migration-lock acquire failed for " + producerId + ": " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            markFailure();
+            Thread.currentThread().interrupt();
+            throw new EtcdUnavailableException("interrupted during migration-lock acquire", e);
+        }
+    }
+
+    @Override
+    public void releaseMigrationLock(String producerId, String lockToken) {
+        Objects.requireNonNull(producerId, "producerId");
+        Objects.requireNonNull(lockToken, "lockToken");
+        Long leaseId = migrationLockLeases.remove(lockToken);
+        if (leaseId == null) {
+            // Token unknown to this process — either already released or acquired by a different
+            // process. No-op is correct per the interface contract.
+            return;
+        }
+        try {
+            client.getLeaseClient()
+                    .revoke(leaseId)
+                    .get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
+        } catch (TimeoutException | ExecutionException e) {
+            markFailure();
+            // Lease revocation failed — the lock will still expire when the TTL elapses, so we
+            // surface this as a non-fatal log line. A lingering migration lock is preferable to a
+            // crashed release path.
+            System.err.println(
+                    "[migration-lock] revoke failed for "
+                            + producerId
+                            + ": "
+                            + e.getClass().getSimpleName()
+                            + ": "
+                            + e.getMessage()
+                            + " — TTL will expire it");
+        } catch (InterruptedException e) {
+            markFailure();
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public Optional<String> currentMigrationLockHolder(String producerId) {
+        Objects.requireNonNull(producerId, "producerId");
+        ByteSequence key = migrationLockKey(producerId);
+        try {
+            GetResponse resp =
+                    client.getKVClient().get(key).get(rpcTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            markSuccess();
+            if (resp.getCount() == 0) {
+                return Optional.empty();
+            }
+            String value = resp.getKvs().get(0).getValue().toString(StandardCharsets.UTF_8);
+            // Stored form is "holderNodeId:token" — strip the token.
+            int colon = value.indexOf(':');
+            return Optional.of(colon < 0 ? value : value.substring(0, colon));
+        } catch (TimeoutException | ExecutionException e) {
+            markFailure();
+            throw new EtcdUnavailableException(
+                    "migration-lock holder read failed for " + producerId + ": " + e.getMessage(),
+                    e);
+        } catch (InterruptedException e) {
+            markFailure();
+            Thread.currentThread().interrupt();
+            throw new EtcdUnavailableException("interrupted during migration-lock read", e);
+        }
+    }
+
+    private static ByteSequence migrationLockKey(String producerId) {
+        return ByteSequence.from(
+                ("/onde/migrations/" + producerId).getBytes(StandardCharsets.UTF_8));
+    }
+
     @Override
     public void close() {
         watchDispatcher.shutdownNow();
