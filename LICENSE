@@ -1,0 +1,42 @@
+This repository contains documentation and project-level resources for
+the Onde modular ecosystem. It does not contain shipping code modules
+— those live in dedicated sibling repositories (see "Onde modules"
+below).
+
+Documentation in this repository is licensed under
+Creative Commons Attribution 4.0 International (CC-BY-4.0).
+See https://creativecommons.org/licenses/by/4.0/
+
+Code samples embedded within documentation are licensed under
+Apache License, Version 2.0.
+See https://www.apache.org/licenses/LICENSE-2.0
+
+
+Onde modules — separate repositories, separate licenses
+========================================================
+
+Open source (Apache 2.0):
+  - onde-protocol     protocol/event engine — defines what a valid Onde event IS
+  - onde-verify       verification primitives (chain, signature, Merkle)
+  - onde-sdk-java     Java SDK
+  - onde-cli          operator CLI
+
+Commercial (BUSL 1.1):
+  - onde-store        producer-owned verifiable event store server
+  - onde-witness      proof generation from external sources (Kafka, CDC, S3)
+  - onde-connect      cross-organisation protocol for verifiable exchange
+  - onde-contracts    deterministic verifiable execution
+  - onde-adapters     Witness building blocks (post-v1 parking)
+
+See each repository for its respective LICENSE / LICENSE.txt and
+license terms.
+
+History note
+============
+
+Until 2026-05-02 the `onde` repository contained the commercial core
+(onde-core under BUSL 1.1, plus onde-server, onde-pulse,
+onde-integration-tests). Per audit D2-CRIT-1 / Remediation 1 v3, those
+modules were extracted to dedicated repositories. This repository now
+serves as the project meta/docs umbrella per SPEC_DECISIONS.md D16
+(Phase 7 Option A).

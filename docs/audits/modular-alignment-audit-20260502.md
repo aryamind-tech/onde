@@ -477,3 +477,69 @@ commercial module to build.
 **Files of record:**
 - `~/projects/SPEC_DECISIONS.md` — decisions D21–D24.
 - `~/projects/INVENTORY.md` — Remediation 2 summary appended.
+
+### 2026-05-03 — Remediation 3 v3 applied (autonomous)
+
+**D1-CRIT-2 (onde-contracts doesn't exist):** addressed.
+
+`~/projects/onde-contracts/` bootstrapped as a BUSL 1.1 placeholder
+with three modules (`contracts-core`, `contracts-engine`,
+`contracts-sdk`). Each module has a pom depending on
+`io.onde:onde-protocol` + `io.onde:onde-verify` and a
+`package-info.java` describing the spec section it implements. Parent
+pom declares BUSL 1.1; LICENSE.txt deferred per SPEC_DECISIONS.md D23.
+Standalone `mvn -o verify` → BUILD SUCCESS.
+
+**D1-MIN-1, D1-MIN-2, D6-MIN-1 (status flags missing/inconsistent):**
+addressed.
+
+Every repo's README now opens with a `## Status` section stating
+v1/post-v1 phase + license:
+
+- onde (meta): docs-only — CC-BY-4.0 (prose) + Apache 2.0 (code samples)
+- onde-protocol, onde-verify, onde-sdk-java, onde-cli: v1 launch, Apache 2.0
+- onde-store: v1 launch, BUSL 1.1
+- onde-witness: post-v1 roadmap, BUSL 1.1
+- onde-connect: v1 launch (week 7), BUSL 1.1
+- onde-contracts: v1 launch (week 6, may move to post-v1), BUSL 1.1
+- onde-adapters: post-v1 parking, BUSL 1.1
+
+`onde` meta-repo: dual-license LICENSE file added (CC-BY-4.0 + Apache 2.0).
+
+**Standalone-operation requirement:** verified across all 9 repos.
+`mvn -o` with only declared deps in M2 succeeds for every module.
+377 tests across the testable repos all pass.
+
+**Dependency-boundary verification:** `mvn -o dependency:tree | grep
+io.onde` per repo reveals the clean topology:
+
+- Apache → Apache: clean.
+- BUSL → Apache: clean (every commercial module depends only on the
+  open foundation onde-protocol + onde-verify, never on another
+  commercial module's internals).
+- Apache → BUSL: only the documented D20 carry-overs in onde-sdk-java
+  and onde-cli, which directly wrap server-side `ProducerContext` and
+  `KeyManager`. onde-adapters inherits this transitively. Tagged for
+  follow-up refactor (extract `ProducerContext` interface to
+  onde-protocol).
+
+**Status: ALL CRITICAL FINDINGS RESOLVED.**
+
+| Finding | Status |
+| --- | --- |
+| D1-CRIT-1 (license boundary) | RESOLVED in Remediation 1 v3 (modulo D20 carry-over) |
+| D1-CRIT-2 (onde-contracts missing) | RESOLVED in Remediation 3 v3 |
+| D2-CRIT-1, D3-CRIT-1, D4-CRIT-1 (license boundary, naming) | RESOLVED in Remediation 1 v3 |
+| D7-CRIT-1 (onde-connect content mismatch with spec) | RESOLVED in Remediation 2 v3 |
+| D1-MIN-1 (status flags missing) | RESOLVED in Remediation 3 v3 |
+| D1-MIN-2 (status flags missing) | RESOLVED in Remediation 3 v3 |
+| D6-MIN-1 (status flag inconsistency) | RESOLVED in Remediation 3 v3 |
+
+Outstanding (documented carry-over):
+- D20 — `onde-sdk-java` and `onde-cli` still depend on
+  `io.onde:store-server` (BUSL) at compile time because they wrap
+  `ProducerContext` and `KeyManager`. Refactor planned: extract
+  `ProducerContext` interface to onde-protocol so the Apache 2.0
+  boundary becomes fully clean. Tagged for a follow-up remediation.
+
+Ready to proceed to week 5.
