@@ -197,7 +197,7 @@
                  Dependency direction is one-way: onde → onde-verify. The verifier never
                  depends on onde, so its native/WASM portability is preserved. -->
             <dependency>
-                <groupId>io.onde</groupId>
+                <groupId>ma.aryamind.onde</groupId>
                 <artifactId>onde-verify</artifactId>
                 <version>${onde-verify.version}</version>
             </dependency>
