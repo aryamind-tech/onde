@@ -1,0 +1,299 @@
+{
+  "audit_date": "2026-05-03",
+  "audit_type": "post-remediation-modular-alignment",
+  "spec_version": "v2.3",
+  "spec_path": "~/projects/onde/docs/onde_technical_spec_v2.3.docx",
+  "pre_remediation_audit": "~/projects/onde/docs/audits/modular-alignment-audit-20260502.md",
+  "executive_summary": {
+    "overall_verdict": "WARN",
+    "remediation_outcome": "PARTIAL",
+    "critical_findings_count": 2,
+    "must_fix_before_week_5_count": 2,
+    "track_and_fix_count": 9,
+    "ready_for_week_5": "NO (conditional YES after fixing N1)"
+  },
+  "dimensions": {
+    "D1_repository_structure": {
+      "verdict": "PASS",
+      "findings": [
+        {
+          "id": "D1-FINDING-1",
+          "severity": "minor",
+          "summary": "onde/pom.xml still declares BUSL 1.1; surface licensing is dual CC-BY-4.0 + Apache 2.0",
+          "file": "~/projects/onde/pom.xml",
+          "line_range": "24-32"
+        },
+        {
+          "id": "D1-FINDING-2",
+          "severity": "minor",
+          "summary": "onde/pom.xml dependencyManagement still references onde-core, onde-server, onde-pulse (extracted modules)",
+          "file": "~/projects/onde/pom.xml",
+          "line_range": "179-203"
+        }
+      ]
+    },
+    "D2_license_boundary": {
+      "verdict": "PASS",
+      "carry_over_violations": [
+        {
+          "id": "D20",
+          "summary": "onde-sdk-java and onde-cli depend on io.onde:store-server (BUSL) for ProducerContext + KeyManager",
+          "fix_plan": "Extract ProducerContext interface into onde-protocol; impl stays in onde-store"
+        }
+      ],
+      "findings": [
+        {
+          "id": "D2-FINDING-2",
+          "severity": "minor",
+          "summary": "onde-sdk-java/pom.xml has property <onde-core.version> and stale comments; build is correct",
+          "file": "~/projects/onde-sdk-java/pom.xml"
+        }
+      ]
+    },
+    "D3_naming_consistency": {
+      "verdict": "PASS",
+      "findings": [
+        {
+          "id": "D3-FINDING-1",
+          "severity": "minor",
+          "summary": "Three stale io.onde.server.* references in javadoc/comments only",
+          "files": [
+            "~/projects/onde-store/store-server/src/main/java/io/onde/store/cas/CasStore.java:51",
+            "~/projects/onde-store/store-server/src/main/java/io/onde/store/producer/ProducerContext.java:237",
+            "~/projects/onde-cli/src/main/proto/migration.proto:58"
+          ]
+        }
+      ],
+      "evidence": {
+        "io_onde_core_in_src": 0,
+        "io_onde_server_in_src": 3,
+        "old_artifactId_in_pom": 2
+      }
+    },
+    "D4_standalone_operation": {
+      "verdict": "FAIL",
+      "results": {
+        "onde-protocol": {"build": "PASS", "tests": 71},
+        "onde-verify": {"build": "PASS", "tests": 26},
+        "onde-store": {"build": "PASS", "tests": 244},
+        "onde-witness": {"build": "PASS", "tests": 0, "note": "placeholder"},
+        "onde-connect": {"build": "PASS", "tests": 0, "note": "3 placeholder modules"},
+        "onde-contracts": {"build": "PASS", "tests": 0, "note": "3 placeholder modules"},
+        "onde-adapters": {"build": "CONDITIONAL_PASS", "tests": 0, "note": "requires onde-sdk-java in M2 with -Dspotless.check.skip=true"},
+        "onde-sdk-java": {"build": "FAIL", "tests": 27, "failure_phase": "spotless:check", "violations_count": 7},
+        "onde-cli": {"build": "FAIL", "tests": 9, "failure_phase": "spotless:check", "violations_count": 3}
+      },
+      "root_cause": "Remediation 1 v3 import rewrite (io.onde.core.*-> io.onde.protocol.*, io.onde.server.* -> io.onde.store.*) moved imports across alphabetical sort boundary; google-java-format rejects the unsorted result.",
+      "fix": "mvn spotless:apply in each affected repo"
+    },
+    "D5_code_split": {
+      "verdict": "PASS",
+      "evidence": {
+        "onde-protocol_files": 27,
+        "onde-protocol_protos": 5,
+        "onde-store_main_files": 81,
+        "onde-store_test_files": 13,
+        "io_onde_proof_residual": 0,
+        "io_onde_core_residual": 0
+      }
+    },
+    "D6_api_boundary": {
+      "verdict": "WARN",
+      "findings": [
+        {
+          "id": "D6-FINDING-1",
+          "severity": "minor",
+          "summary": "onde-store has 67 public types in non-internal packages; carry-over from May 02 D3-MIN-1"
+        }
+      ],
+      "evidence": {
+        "onde_protocol_public_types": 21,
+        "onde_verify_public_types": 5,
+        "onde_store_public_types": 67,
+        "owp_specification_present": true,
+        "owp_specification_lines": 771
+      }
+    },
+    "D7_spec_alignment": {
+      "verdict": "WARN",
+      "drift": [
+        "Onde Protocol module never named in spec (deferred per D19)",
+        "Module-to-Repository Mapping lists Onde Store repo as 'onde' instead of 'onde-store'",
+        "Module-to-Repository Mapping lists Witness/Connect as Apache 2.0, Contracts as TBD; all are now BUSL 1.1 per D21",
+        "Two stray 'Onde server' / 'onde-server' occurrences in body"
+      ],
+      "name_count_in_spec": {
+        "Onde Witness": 41,
+        "Onde Store": 20,
+        "Onde Verify": 8,
+        "Onde Contracts": 3,
+        "Onde Connect": 3,
+        "Onde Protocol": 0,
+        "Onde Core": 0,
+        "Onde server": 2,
+        "onde-server": 1
+      }
+    },
+    "D8_license_files": {
+      "verdict": "FAIL",
+      "matrix": [
+        {"repo": "onde", "file": "LICENSE", "content": "CC-BY-4.0+Apache 2.0 dual", "pom": "BUSL 1.1 (historical)", "match": false},
+        {"repo": "onde-protocol", "file": "LICENSE.txt", "content": "Apache 2.0", "pom": "Apache 2.0", "match": true},
+        {"repo": "onde-verify", "file": "LICENSE", "content": "Apache 2.0", "pom": "Apache 2.0", "match": true},
+        {"repo": "onde-store", "file": null, "content": null, "pom": "BUSL 1.1", "match": "deferred-D23"},
+        {"repo": "onde-witness", "file": "LICENSE", "content": "Apache 2.0", "pom": "BUSL 1.1", "match": false},
+        {"repo": "onde-connect", "file": "LICENSE.txt", "content": "Apache 2.0", "pom": "BUSL 1.1", "match": false},
+        {"repo": "onde-contracts", "file": null, "content": null, "pom": "BUSL 1.1", "match": "deferred-D23"},
+        {"repo": "onde-adapters", "file": null, "content": null, "pom": "BUSL 1.1", "match": "deferred-D23"},
+        {"repo": "onde-sdk-java", "file": "LICENSE.txt", "content": "Apache 2.0", "pom": "Apache 2.0", "match": true},
+        {"repo": "onde-cli", "file": "LICENSE", "content": "Apache 2.0", "pom": "Apache 2.0", "match": true}
+      ],
+      "findings": [
+        {
+          "id": "D8-FINDING-1",
+          "severity": "critical",
+          "summary": "onde-witness/LICENSE and onde-connect/LICENSE.txt declare Apache 2.0 but their poms declare BUSL 1.1 — direct contradiction",
+          "files": ["~/projects/onde-witness/LICENSE", "~/projects/onde-connect/LICENSE.txt"]
+        },
+        {
+          "id": "D8-FINDING-2",
+          "severity": "track-per-D23",
+          "summary": "onde-store, onde-contracts, onde-adapters have no LICENSE file at all"
+        }
+      ]
+    },
+    "D9_status_flags": {"verdict": "PASS"},
+    "D10_documentation": {
+      "verdict": "PASS",
+      "evidence_files": [
+        "~/projects/INVENTORY.md",
+        "~/projects/MIGRATION_INVENTORY.md",
+        "~/projects/SPEC_DECISIONS.md",
+        "~/projects/MODULES.md",
+        "~/projects/onde/ARCHITECTURE.md",
+        "~/projects/onde-verify/OWP_SPECIFICATION.md",
+        "~/projects/onde/docs/audits/modular-alignment-audit-20260502.md (with Remediation Status appended)",
+        "~/projects/onde/docs/audits/spec-v2.3-changelog.md"
+      ]
+    },
+    "D11_git_state": {
+      "verdict": "PASS",
+      "all_clean": true,
+      "untracked_concerns": []
+    },
+    "D12_build_matrix": {
+      "verdict": "FAIL",
+      "passes": ["onde-protocol", "onde-verify", "onde-store", "onde-witness", "onde-connect", "onde-contracts", "onde-adapters"],
+      "fails": ["onde-sdk-java", "onde-cli"],
+      "fail_classification": {
+        "caused_by_remediation": ["onde-sdk-java (7 files)", "onde-cli/TagCommand.java", "onde-cli/TagCommandTest.java"],
+        "pre_existing": ["onde-cli/MigrateCommand.java"],
+        "configuration_drift": []
+      }
+    }
+  },
+  "pre_remediation_findings_status": [
+    {"id": "D1-CRIT-1", "summary": "onde/LICENSE.txt missing", "status": "RESOLVED"},
+    {"id": "D1-CRIT-2", "summary": "onde-contracts missing", "status": "RESOLVED"},
+    {"id": "D1-MIN-1", "summary": "onde README has no status marker", "status": "RESOLVED"},
+    {"id": "D1-MIN-2", "summary": "onde-connect README missing status", "status": "RESOLVED"},
+    {"id": "D1-MIN-3", "summary": "onde-connect groupId io.onde.connect", "status": "RESOLVED"},
+    {"id": "D2-CRIT-1", "summary": "license boundary: Apache 2.0 -> BUSL onde-core", "status": "PARTIAL", "carry_over": "D20"},
+    {"id": "D2-MIN-1", "summary": "cli pulls server-side deps", "status": "NOT ADDRESSED"},
+    {"id": "D3-CRIT-1", "summary": "crypto primitives in BUSL onde-core", "status": "RESOLVED"},
+    {"id": "D3-MIN-1", "summary": "no public/internal split in onde-server", "status": "NOT ADDRESSED"},
+    {"id": "D4-CRIT-1", "summary": "T28 spec drift derivative", "status": "RESOLVED"},
+    {"id": "D5-DEFERRED", "summary": ".owp format week-5 prerequisite", "status": "RESOLVED"},
+    {"id": "D6-MIN-1", "summary": "status flag inconsistency", "status": "RESOLVED"},
+    {"id": "D7-CRIT-1", "summary": "onde-connect content mismatch with spec", "status": "RESOLVED"},
+    {"id": "D7-INFO", "summary": "extend INVENTORY.md to record connect change", "status": "RESOLVED"},
+    {"id": "D8-MIN-1", "summary": "end-to-end .owp round-trip test", "status": "NOT ADDRESSED"},
+    {"id": "D8-MIN-2", "summary": "SDK <-> verify hash-construction parity test", "status": "NOT ADDRESSED"},
+    {"id": "D8-INFO", "summary": "onde / onde-cli pre-existing build failures", "status": "PARTIAL", "details": "onde repo no longer contains failing source after extraction; onde-cli MigrateCommand.java spotless violation persists"}
+  ],
+  "new_findings": [
+    {
+      "id": "N1",
+      "severity": "critical",
+      "must_fix_before_week_5": true,
+      "summary": "Spotless format violations in onde-sdk-java (7 files) and onde-cli (TagCommand + TagCommandTest); caused by Remediation 1 v3 import rewrite",
+      "fix": "mvn spotless:apply in each repo",
+      "estimated_minutes": 10,
+      "affected_files": [
+        "~/projects/onde-sdk-java/src/main/java/io/onde/sdk/producer/EventProducer.java",
+        "~/projects/onde-sdk-java/src/main/java/io/onde/sdk/lifecycle/LifecycleApiImpl.java",
+        "~/projects/onde-sdk-java/src/main/java/io/onde/sdk/compound/CompoundWriteBuilder.java",
+        "~/projects/onde-sdk-java/src/test/java/io/onde/sdk/aggregation/AggregationProducerProcessorTest.java",
+        "~/projects/onde-sdk-java/src/test/java/io/onde/sdk/causal/CausalContextTest.java",
+        "~/projects/onde-sdk-java/src/test/java/io/onde/sdk/compound/CompoundEventAcceptanceTest.java",
+        "~/projects/onde-sdk-java/src/test/java/io/onde/sdk/consumer/LifecycleAcceptanceTest.java",
+        "~/projects/onde-cli/src/main/java/io/onde/cli/tag/TagCommand.java",
+        "~/projects/onde-cli/src/test/java/io/onde/cli/tag/TagCommandTest.java"
+      ]
+    },
+    {
+      "id": "N2",
+      "severity": "critical",
+      "must_fix_before_week_5": true,
+      "summary": "License file / pom inconsistency: onde-witness/LICENSE and onde-connect/LICENSE.txt are Apache 2.0 but pom is BUSL 1.1",
+      "fix": "Either delete stale Apache 2.0 file + add BUSL placeholder, or write full BUSL 1.1 LICENSE.txt with D21 parameters (resolves D8-FINDING-2 too)",
+      "affected_files": [
+        "~/projects/onde-witness/LICENSE",
+        "~/projects/onde-connect/LICENSE.txt"
+      ]
+    }
+  ],
+  "track_and_fix": [
+    "D1-FINDING-1: onde/pom.xml still declares BUSL 1.1",
+    "D1-FINDING-2: onde/pom.xml dependencyManagement references extracted modules",
+    "D2-FINDING-2: onde-sdk-java/pom.xml has stale onde-core property name + comments",
+    "D3-FINDING-1: 3 stale io.onde.server.* references in javadoc/comments",
+    "D6-FINDING-1: onde-store has no internal/ package convention (May 02 carry-over)",
+    "D7-FINDING-1: spec never names Onde Protocol module (D19 deferred)",
+    "D7-FINDING-2: spec maps Onde Store to repo 'onde' instead of 'onde-store'",
+    "D7-FINDING-3: spec lists Witness/Connect as Apache 2.0 and Contracts as TBD; should be BUSL 1.1",
+    "D7-FINDING-4: two stray 'Onde server' references in spec body",
+    "D8-FINDING-2: onde-store, onde-contracts, onde-adapters lack LICENSE files (D23 deferred)",
+    "D2-FINDING-1 / D20: sdk-java + cli still depend on BUSL store-server"
+  ],
+  "decision_points_for_human": [
+    {
+      "topic": "N1 fix path",
+      "options": ["mvn spotless:apply (recommended)", "hand-fix imports"]
+    },
+    {
+      "topic": "N2 fix path",
+      "options": [
+        "Delete stale + placeholder until D23 finalized",
+        "Draft full BUSL 1.1 LICENSE.txt now with D21 parameters (recommended; also fixes D8-FINDING-2)"
+      ]
+    },
+    {
+      "topic": "D7 spec rewrite scope",
+      "options": ["Single in-place edit to v2.3", "New v2.4 build with spec-v2.4-changelog.md (more durable)"]
+    },
+    {
+      "topic": "D20 carry-over urgency",
+      "options": ["Refactor before week 5", "Refactor after week 5 (recommended; not on week 5 critical path)"]
+    }
+  ],
+  "ready_for_week_5": {
+    "verdict": "NO",
+    "conditional_verdict": "YES after fixing N1",
+    "blockers": ["N1: Spotless violations break mvn install in sdk-java and cli"],
+    "soft_gate": ["N2: License file mismatch — block external publication of BUSL repos until resolved"]
+  },
+  "methodology": {
+    "tools": [
+      "mvn -o dependency:tree",
+      "mvn -o clean verify",
+      "mvn install -DskipTests",
+      "grep -rn",
+      "find",
+      "git status / log",
+      "unzip -p ... word/document.xml | sed 's/<[^>]*>//g' (docx text extraction)"
+    ],
+    "standalone_build_test": "Copied ~/.m2/repository to /tmp/audit-m2; rm -rf /tmp/audit-m2/io/onde /tmp/audit-m2/io/onde.adapters; installed only onde-protocol + onde-verify; ran mvn -o clean verify per repo",
+    "code_modified": false
+  }
+}
