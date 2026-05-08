@@ -1503,6 +1503,40 @@ two-segment-pair encoding.
 
 ---
 
+### D43.6 — Rotation seam atomicity (added 2026-05-08 post-Step 1)
+
+**Decision.** When `SegmentRotationManager.shouldRotate()` returns non-NONE
+during a regular event's `appendWithLeaf`, the rotation must complete
+(lifecycle event emitted, new segment installed, chain head advanced)
+**before** the regular event's preimage is computed. This is enforced by
+`SegmentRotationOccurredException` which unwinds `doWrite`, allowing the
+outer loop to recompute the preimage against the post-rotation chain head.
+
+**Rationale.** The §3.3 canonical preimage includes `parent_hash`. If the
+preimage is computed against the old head and a rotation happens before
+the append actually lands, the resulting event chains off a hash that no
+longer represents the current chain state — producing an orphan whose
+`parent_hash` skips the lifecycle event. Throw-unwind-retry is the cleanest
+invariant; never compute a preimage that may be invalidated before append
+completes.
+
+**Implementation.** `SegmentRotationOccurredException` lives at
+`onde-store/store-server/src/main/java/io/onde/store/internal/segment/`.
+Caught and handled in `ProducerContext.doWrite()`'s outer `while` loop.
+Legacy `SegmentManager.append(byte[])` (no `eventHash` argument) preserves
+the transparent rotate-and-append semantic for callers that don't
+participate in chain linkage (test fixtures with raw payloads).
+
+**Discovery context.** Surfaced during 09.06.5 Step 1 implementation. The
+naive sequential approach (rotate inside `appendWithLeaf`, continue with
+the original event using the now-stale preimage) produced orphan events
+with `parent_hash` pointing to the previous segment's last user event
+rather than the lifecycle event that just landed. Documenting this
+invariant prevents future "simplification" of the throw-and-retry pattern
+that would re-introduce the orphan-event bug.
+
+---
+
 ### Open questions surfaced during Phase 1 (must resolve before Phase 2)
 
 The decisions above are recorded as the prompt's author wrote them. Phase 1's
