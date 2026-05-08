@@ -401,3 +401,31 @@ Phase 2 investigation C of 09.04 verified the mTLS shipped status:
 Logged here so security reviewers reading future findings know the mTLS status is
 explicit, not silently absent. Documented in v3.0 §13.10 with the trigger to revisit:
 "first paying Store customer with multi-node deployment requiring transport encryption."
+
+
+## 09.04 spec v3.0 — two minor wording findings for next patch (2026-05-08)
+
+Surfaced during Othman's Phase 8 review. NOT blocking; logged for the next spec patch.
+
+**S-1. §6.1 EventSigner status wording.** v3.0 §6.1 says: *"Originally categorised as
+proprietary and lived at `io.onde.store.crypto.EventSigner` under proprietary
+`onde-store/store-server`."* The phrase "originally categorised as proprietary" could
+imply a prior public proprietary state that never existed — `EventSigner` was always
+internal until 07.06.2 moved it to Apache 2.0. **Tighten to** "Initially scoped as
+proprietary" or "Originally planned as proprietary" at the next spec patch (v3.0.1 or
+v3.1).
+
+**S-2. §8.1 Witness Analysis path verification.** v3.0 §8.1 says the Witness analyzers
+live at `onde-store/internal/witness/analysis`. **Confirm whether the analyzers actually
+live in `onde-store` (cross-module dependency) or in `onde-witness` (drift in spec text).**
+The 09.07 alignment audit will catch this; do not fix pre-emptively. If they live in
+`onde-store`, the spec text is correct but the cross-module dependency is worth flagging
+in the architectural overview. If they live in `onde-witness`, fix the path in the next
+spec patch.
+
+## C-1 RESOLVED — BUSL stragglers in 3 commercial READMEs (2026-05-08)
+
+Per the post-Phase-8 follow-up: `onde-adapters`, `onde-connect`, `onde-contracts` README
+files updated to reflect the proprietary commercial license model. Each carries a
+historical-context note ("the earlier BUSL 1.1 plan was reverted in 09.03 per
+STRATEGY_DECISIONS.md §S6") matching the spec's Appendix-D pattern. **RESOLVED**.
