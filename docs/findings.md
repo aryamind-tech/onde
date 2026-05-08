@@ -1,0 +1,301 @@
+# Overnight execution findings
+
+Anything surfaced during the overnight meta-prompt run that needs a human
+decision goes here. Each finding is dated and references the prompt or
+gate that produced it.
+
+If this file is empty after the overnight run, nothing unusual happened.
+
+---
+
+## 07.05 — Witness config schema gap (2026-05-08)
+
+The 07.05 prompt anticipates a much richer Witness YAML config (proof_pipeline, observability,
+WAL, output-side rotation knobs, S3 SSE/storage_class, env-var override pattern, public_key_path,
+etc.). The 0.1.0-SNAPSHOT implementation in `WitnessServerConfig` is intentionally minimal:
+identity (3 fields) + log + input + output + rotation only. Per the prompt's own anti-pattern
+("Don't document fields that don't exist"), `onde-witness/docs/configuration.md` documents only
+the implemented schema and lists the absent prompt-anticipated knobs in a "Planned, not yet
+implemented" section so operators don't waste time setting fields that fail YAML loading.
+
+**Decision needed.** Either narrow future Witness config docs/expectations to the implemented
+schema, or fund the deferred knobs (encrypted signing keys, observability config, proof
+pipeline tuning, S3 SSE/storage class, output-side rotation overrides) before customer pilots
+that need them. Recommend leaving as-is for MVP and revisiting per-customer when a real pilot
+demands a knob.
+
+Also note: `signing_key_passphrase_env` field exists in `WitnessServerConfig` and the prompt
+documents it, but `IdentityLoader` rejects encrypted keys outright at MVP — the field is
+accepted in YAML but unused. Documented as such in the reference.
+
+**RESOLVED 2026-05-08 (PO.01):** the half-implemented `signing_key_passphrase_env` field has
+been removed from `WitnessServerConfig`, tests, and `onde-witness/docs/configuration.md`.
+Encrypted-signing-key support is now listed under "Planned, not yet implemented" with a
+deferral note; YAML files setting the field now fail at startup with a clear
+`UnrecognizedPropertyException` rather than silently no-opping.
+
+## 07.05 — Output filename mismatch (2026-05-08)
+
+Meta-prompt overview lists output as `docs/witness-config-reference.md`. The actual prompt
+file 07.05 explicitly mandates `onde-witness/docs/configuration.md`. Followed the per-prompt
+filename per meta-prompt's "Run each prompt by reading the file and executing its
+instructions according to that prompt's own scope." Surface so morning review can confirm
+either name is acceptable.
+
+## 07.04 — README drift catalog (2026-05-08)
+
+The customer-facing READMEs across all repos drifted behind the 07.01 groupId migration and
+the strategy's distribution rules. Per 07.04's "rewrite prospect-first" mandate, READMEs were
+updated to match actual current state. Drift categories (all caught and corrected):
+
+| Drift | Was (in stale README) | Now (corrected) |
+|---|---|---|
+| Maven groupId | `io.onde` | `ma.aryamind.onde` (per 07.01 migration) |
+| GitHub org | `github.com/onde-io/*` | `github.com/aryamind-tech/*` (per actual remotes) |
+| Public domain | `onde.io` | `aryamind.ma/onde` (domain not yet acquired) |
+| Verify static site | `verify.onde.io` | `verify.aryamind.ma` (per meta-prompt) |
+| Docker Hub | (none in current READMEs) | (none — strategy mandates no Docker Hub) |
+| Maven Central availability | quickstarts assume `0.1.0` is published | Phrased as "after 0.1.0 publishes — until then build from source" |
+| GitHub Releases binary | quickstarts curl from `releases/download/v0.1.0/` | Phrased the same — gated on validation gate |
+
+The 07.04 prompt's example READMEs use Docker Hub pulls (`docker pull aryamind/onde-witness:0.1.0-kafka`)
+which **conflict with STRATEGY_DECISIONS.md** (no Docker Hub at any tier). Per meta-prompt's
+"strategy doc wins" rule, the rewritten Witness README points at the locally-buildable
+`docker compose up` sales demo instead of a fictional public image pull. Production deployment
+documentation defers to private direct delivery (out of scope for this overnight run; covered
+by 07.02 / 08.01 which are not in scope).
+
+## 07.04 — onde-cli license drift (2026-05-08)
+
+The current `onde-cli/README.md` declares the module as Apache 2.0, citing it as
+"open" for operators to embed in their pipelines. This **conflicts with
+[`STRATEGY_DECISIONS.md`](../STRATEGY_DECISIONS.md)**, which lists `onde-cli` (operator) under
+the "Commercial layer (proprietary, source-available to paying customers under NDA, direct
+private delivery only)". Per meta-prompt rule "strategy doc wins", I rewrote the README to
+reflect proprietary commercial. 09.03 (LICENSE files completion) is the right place to
+flip the actual `LICENSE` and `NOTICE` files; this prompt only updates the customer-facing
+README framing.
+
+The `onde-verify` CLI (in the `onde-verify` repo, shipped as `target/onde-verify-*-cli.jar`)
+remains Apache 2.0 — that one is the open verification entry point per strategy. The
+distinction in the rewrite: operator tooling (this repo) → proprietary; verifier tooling
+(`onde-verify`) → Apache 2.0.
+
+## 07.03 — verify static site domain substitution (2026-05-08)
+
+The 07.03 prompt assumes `verify.onde.io` is the deployment target. Per meta-prompt rule
+("user does NOT yet own the onde.io domain — use verify.aryamind.ma as the deployment
+target"), every reference to `verify.onde.io` in the prompt was substituted with
+`verify.aryamind.ma`. Same substitution applied to documentation references in the rewritten
+READMEs (07.04). When `onde.io` is acquired post-launch, a single sed across all repos
+flips back.
+
+## 07.03 — deployment workflow committed in dormant form (2026-05-08)
+
+The 07.03 prompt mandates a Cloudflare Pages deployment workflow that auto-runs on every
+push to main. Per meta-prompt rule ("DO NOT publish to ... any public registry. Commercial
+modules are not publicly distributed at any tier" + "All repos in a clean git state (changes
+committed locally, NOT pushed to remote)"), the workflow file
+`onde-verify-wasm/.github/workflows/deploy-verify-site.yml` is committed in **dormant
+form** — `workflow_dispatch` (manual trigger) is the only trigger. The `push: branches:
+[main]` automatic trigger is commented out with a one-line note explaining that it should
+be enabled by Othman after the Cloudflare secrets (`CLOUDFLARE_API_TOKEN`,
+`CLOUDFLARE_ACCOUNT_ID`) are configured on the `aryamind-tech/onde-verify-wasm` repo and
+the `verify.aryamind.ma` DNS target is registered.
+
+Verification: even with `workflow_dispatch` enabled, the deploy step needs the Cloudflare
+secrets to succeed; missing secrets cause the workflow to fail at the deploy action with a
+clear error rather than publishing anything.
+
+## 07.03 — sample tampered .owp not generated (2026-05-08)
+
+The 07.03 prompt's Phase 7 calls for both a valid `sample-payments.owp` and a tampered
+counterpart on the static site. The valid sample re-uses
+`onde-verify-wasm/tests/fixtures/vector_a.owp` (already in tree). The tampered counterpart
+requires running a Witness instance to mint a proof and then mutating a byte — out of scope
+for an overnight documentation run since it requires booting Witness + verifying the
+mutation produces a clean FAIL verdict with attribution, not a parse error. Captured as
+follow-up work for the next time the static site is touched.
+
+## 09.03 — major LICENSE drift across commercial repos (2026-05-08)
+
+Pre-09.03 state: several commercial-layer repos shipped Apache 2.0 LICENSE files instead
+of the proprietary commercial license mandated by STRATEGY_DECISIONS.md. 09.03 corrects
+them. Drift caught and resolved:
+
+| Repo                | Was               | Now (per STRATEGY_DECISIONS) |
+|---------------------|-------------------|------------------------------|
+| onde-witness        | Apache 2.0        | Proprietary commercial       |
+| onde-cli            | Apache 2.0        | Proprietary commercial       |
+| onde-connect        | Apache 2.0        | Proprietary commercial       |
+| onde-store          | (no LICENSE)      | Proprietary commercial       |
+| onde-adapters       | (no LICENSE)      | Proprietary commercial       |
+| onde-contracts      | (no LICENSE)      | Proprietary commercial       |
+| onde-sdk-java-pro   | proprietary (placeholder) | Aligned with 09.03 template (revised content) |
+| onde-verify-python  | (no LICENSE)      | Apache 2.0                   |
+
+The proprietary template applied is from the 09.03 prompt (with 2026 dates, contact emails
+substituted to `aryamind.ma` domain since `onde.io` isn't acquired yet). It is **not yet
+attorney-reviewed** — the 09.03 prompt itself flags this: "Review with a qualified attorney
+before deploying to public-facing repos and before signing any customer agreements."
+
+**Action for morning review:** book a session with legal counsel to review the proprietary
+LICENSE template before any customer engagement is signed. The template covers basic
+restrictions but the governing-law clause, evaluation-license terms, and warranty
+disclaimer all benefit from a Moroccan-law-aware lawyer's eye.
+
+## 09.03 — per-file copyright header drift (2026-05-08)
+
+Existing per-file headers across the codebase say `Copyright (c) 2026 The Onde Authors`,
+while the 09.03 prompt mandates `Copyright [year] Aryamind SARL`. Sweeping a 100+ file
+substitution as part of this overnight run is high-risk for diff noise; flagged for a
+single targeted commit during the morning review.
+
+Some headers still say `Licensed under the Business Source License 1.1.` (e.g.
+`onde-store/store-server/src/main/java/io/onde/store/producer/ProducerContext.java`).
+Strategy mandates these flip to proprietary. Same recommendation: do as a single targeted
+sweep during the morning review, not as part of the overnight run, since a wrong sed could
+land bad headers in 100+ files.
+
+Recommended approach for morning:
+1. Write a small script that walks each commercial repo's `src/**/*.java`, updates `Copyright
+   (c) 2026 The Onde Authors` → `Copyright (c) 2026 Aryamind SARL`, and replaces the BUSL
+   reference with the proprietary `License: see LICENSE file at the repository root` line.
+2. Run against one repo first; review the diff; then sweep the remainder.
+3. Ditto for Apache repos — keep "Apache License, Version 2.0" wording but flip "The Onde
+   Authors" to "Aryamind SARL" in the copyright line.
+
+`license-maven-plugin` wired into each repo's CI would prevent future drift; setup deferred
+to follow-up since wiring it up requires per-repo pom edits and the validation gate has
+higher priority for immediate effort.
+
+**RESOLVED 2026-05-08 (PO.02):** copyright header sweep completed across all 12 repos.
+Total **317 source files** rewritten:
+
+| Repo                | License     | Files | Notes                               |
+|---------------------|-------------|------:|-------------------------------------|
+| onde-protocol       | Apache 2.0  | 44    | Pilot run                           |
+| onde-verify         | Apache 2.0  | 44    | 1 file was Pattern C (Verifier.java)|
+| onde-verify-wasm    | Apache 2.0  | 1     | `web/main.js` only (see Rust caveat)|
+| onde-sdk-java       | Apache 2.0  | 11    | 3 Pattern C package-info.java files |
+| onde-verify-python  | Apache 2.0  | 5     | All Pattern C (no prior headers)    |
+| onde-witness        | Proprietary | 35    |                                     |
+| onde-store          | Proprietary | 125   | Includes BUSL-bearing files         |
+| onde-cli            | Proprietary | 14    | Variant: `Copyright the Onde authors.` (lowercase) |
+| onde-adapters       | Proprietary | 11    |                                     |
+| onde-connect        | Proprietary | 3     |                                     |
+| onde-contracts      | Proprietary | 3     |                                     |
+| onde-sdk-java-pro   | Proprietary | 21    |                                     |
+
+Acceptance criteria met:
+- `git grep -l "The Onde Authors\|the Onde authors" -- '*.java' '*.py' '*.ts' '*.js'` → 0 results in every repo
+- `git grep -l "Business Source License" -- '*.java' '*.py' '*.ts' '*.js'` → 0 results in every repo
+- `mvn clean compile` → BUILD SUCCESS for every Maven repo (Java syntax check for `web/main.js`,
+  `python3 -m ast` round-trip for `*.py`)
+- Apache repos carry only the Apache template; proprietary repos carry only the Proprietary template
+- LICENSE/NOTICE files at repo roots untouched (09.03 territory)
+
+Three header variants were observed in the wild — only the first is mentioned in PO.02's
+Pattern A literal:
+1. **Pattern A literal (full Apache boilerplate)** — 0 files. None of the in-tree headers
+   used the full Apache body before the sweep.
+2. **Pattern A condensed (4-line short form)** — the dominant pattern across 11 repos.
+   Same intent as A: `* Copyright (c) 2026 The Onde Authors.` + `* Licensed under the
+   Apache License, Version 2.0.` (or `* Licensed under the Business Source License 1.1.`
+   for the BUSL files). Treated as a recognized variant of Pattern A/B for the sweep.
+3. **Pattern A lowercase variant** — only in onde-cli (14 files): `* Copyright the Onde
+   authors.` (lowercase 'a' and no year). Same intent. Handler regex extended with a
+   case-insensitive match for `[Tt]he [Oo]nde [Aa]uthors` after first encounter.
+
+Pattern C files (no prior license header) were detected and prepended with the appropriate
+template:
+- `onde-verify/src/main/java/io/onde/verify/Verifier.java` (placeholder class)
+- `onde-sdk-java/src/main/java/io/onde/sdk/package-info.java` and 2 sibling `package-info.java` files
+- All 5 `*.py` files in `onde-verify-python`
+
+**Out of scope — Rust files in `onde-verify-wasm`:** the 8 `*.rs` files (`src/*.rs`,
+`build.rs`, `tests/cross_compat.rs`) still carry `// Copyright (c) 2026 The Onde Authors.`.
+PO.02's acceptance criterion is scoped to `*.java *.py *.ts *.js` and the templates only
+cover Java/Kotlin/JS/TS/Python comment styles, so the sweep deliberately did not touch
+Rust. These should be flipped to the Apache header in a follow-up; mechanical change with
+no compile risk. (`onde-verify-wasm/pkg/*.{js,ts}` are wasm-bindgen generated output and
+remain excluded — they carry no author attribution.)
+
+Recommended follow-up (separate prompt): wire `license-maven-plugin` into every Maven
+repo's `verify` phase to fail builds on header drift. Prevents the same finding from
+recurring after future contributions.
+
+## 08.05 — D20 already resolved by 07.06 + 09.03 (2026-05-08)
+
+The 08.05 prompt's Phase 1 (D20: extract `ProducerContext` to `onde-protocol`) is **already
+resolved** by the combined effect of:
+
+1. **07.06 (SDK split)** moved `EventProducer` (the wrapper around BUSL `ProducerContext`)
+   from the Apache `onde-sdk-java` to the proprietary `onde-sdk-java-pro`. Result:
+   `onde-sdk-java-core` (Apache 2.0) now has zero `io.onde.store.*` dependencies. Verified
+   tonight via `mvn dependency:tree` — only `io.onde:onde-protocol` and JUnit/AssertJ
+   appear in the tree.
+2. **09.03 (LICENSE files)** flipped `onde-cli`'s LICENSE from Apache 2.0 to proprietary
+   commercial per `STRATEGY_DECISIONS.md`. The CLI still imports `io.onde:store-server`,
+   but this is now commercial → commercial — internally consistent, no license boundary
+   breach.
+
+Net D20 status: **RESOLVED**. The compile-time license boundary is clean. SPEC_DECISIONS.md
+should record D20 as RESOLVED next time it's touched (deferred since updating
+SPEC_DECISIONS.md is a separate concern).
+
+The 08.05 prompt's Phase 1 instructions to extract a `ProducerContext` interface to
+`onde-protocol` are **no longer necessary** — the cleaner extraction strategy that
+07.06 chose (move the wrapping consumer code to the proprietary side instead of extracting
+the interface to the open side) achieved the same boundary cleanup with zero new public
+API surface in `onde-protocol`. Recommended: do not extract the interface as 08.05
+suggests, since adding a `ProducerContext` interface to `onde-protocol` would publish a
+new piece of public API for no current consumer benefit.
+
+## 08.05 — D6 internal/ package convention skipped (2026-05-08)
+
+The 08.05 prompt's Phase 2 (D6-FINDING-1) asks for the 67 public types in `io.onde.store.*`
+to be classified as public-API vs internal, with internals moved to `io.onde.store.internal.*`
+packages. **This requires architectural judgment** (which types form the stable public API
+contract vs which are implementation details), which the meta-prompt's "DO NOT make
+architectural decisions that aren't already locked" rule excludes from autonomous overnight
+execution.
+
+I did **not** move any types in `onde-store`. The 244 Store tests are unmodified; running
+`mvn test` in onde-store should still produce the same 244 passing tests.
+
+**Action for morning review:** the type classification needs a 30-minute architecture
+review with the spec author (Othman). The natural inputs are:
+1. Which `onde-store.*` types are imported by `onde-sdk-java-core` (the only Apache
+   downstream)? After 07.06, the answer is **none** — but check.
+2. Which `onde-store.*` types are imported by `onde-cli` and `onde-sdk-java-pro`? Those
+   are commercial-to-commercial and don't constitute a public API contract per the
+   strategy doc, but type movements still affect them.
+3. Which types are exposed via the gRPC service definition or YAML configuration schema?
+   Those must stay public.
+4. Which types are RocksDB column-family handlers, Chronicle queue internals, etcd
+   coordination plumbing, etc.? Those are internal.
+
+Once the categorization is decided, the actual movement is mechanical (sed across imports
++ re-run tests). Estimate 1-2 hours of focused work for an attentive reviewer; not
+appropriate for unattended overnight execution.
+
+## 10.06 — K8s test plan defers image delivery to 07.02 (2026-05-08)
+
+The 10.06 prompt assumes 07.02 (Witness private delivery) and 08.01 (Store private delivery)
+are complete. Both are explicitly out-of-scope for this overnight run per the meta-prompt's
+"Prompts NOT in this overnight run" list.
+
+The K8s test plan at `onde-witness/docs/test-plans/k8s-rancher/README.md` is written assuming
+the customer has been delivered the Witness image via Channel A (private container registry)
+or Channel B (signed tar archive). The exact registry path / tarball name is marked **TBD —
+provided in pilot delivery package** since the private delivery infrastructure isn't
+finalised.
+
+The internal CI workflow (kind-based nightly regression) is also TBD per same gap — it
+requires the image-pull credentials configured in CI secrets, which depend on the private
+delivery setup.
+
+**Action for morning review:** after 07.02 + 08.01 land, fill in the TBD markers in the
+test plan with the actual delivery coordinates and write the kind-based CI workflow.
+
