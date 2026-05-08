@@ -310,3 +310,94 @@ delivery setup.
 **Action for morning review:** after 07.02 + 08.01 land, fill in the TBD markers in the
 test plan with the actual delivery coordinates and write the kind-based CI workflow.
 
+
+
+## 09.04 — spec rewrite v2.3 → v3.0 — multiple findings RESOLVED (2026-05-08)
+
+The v2.3 → v3.0 spec rewrite (per prompt 09.04) resolves several long-standing findings
+plus surfaces one new follow-up. All resolutions cross-reference v3.0 sections so future
+auditors can verify.
+
+### Resolved by v3.0
+
+- **Canonical encoding mismatch (was: "canonical CBOR" in earlier prose).** The actual
+  algorithm is the length-prefixed binary form produced by `HashComputer.preimage()`.
+  Documented byte-precisely in v3.0 §3.3 with two golden test vectors and a non-normative
+  Python reference. Cross-impl conformance corpus at
+  `onde-verify-python/tests/fixtures/canonical-vectors.json`. **RESOLVED**.
+
+- **§T1 Four Principles wrong-formula stale documentation.** v2.3 §T1 had `event id =
+  SHA256(payload + parent_hash + producer_seq + producer_pub_key)`. Phase 2 investigation
+  A confirmed zero implementations match (no `producer_seq` field exists). Documentation-
+  only artefact, not a behaviour change. v3.0 deletes the wrong formula; correct algorithm
+  in §3.3. **RESOLVED**.
+
+- **Module licenses drift / "BUSL" references in spec.** Reverted to "proprietary
+  commercial" per the 09.03 LICENSE drift sweep. v3.0 normative body says "proprietary
+  commercial" exclusively; historical-context references in Appendix B / D only. The
+  per-module canonical license table is in `STRATEGY_DECISIONS.md` §6 (locked).
+  **RESOLVED**.
+
+- **"Onde Core" / "Onde Protocol" naming consistency.** Renamed throughout per D13
+  (Remediation 1 v3, 2026-05-02). v3.0 uses "Onde Protocol" / `onde-protocol` consistently
+  in normative body. **RESOLVED**.
+
+- **Stray "onde-server" reference (was: v2.3 line 1196 proto file path).** v3.0 §9.1 / §A
+  cite `onde-store` correctly. **RESOLVED**.
+
+- **Module taxonomy completeness (was: 7 modules listed, 5 missing).** v3.0 §A
+  cross-references the canonical 13-row table at `STRATEGY_DECISIONS.md` §6.
+  **RESOLVED**.
+
+- **Distribution model clarity / no Docker Hub at any tier.** v3.0 §10 makes the channels
+  explicit; §10.3 documents the no-Docker-Hub rule with cross-reference to
+  `STRATEGY_DECISIONS.md` §S10. **RESOLVED**.
+
+- **EventSigner placement in the open layer.** Originally proprietary in
+  `onde-store/io.onde.store.crypto.EventSigner`; moved to Apache 2.0
+  `onde-sdk-java-core:io.onde.sdk.EventSigner` in 07.06.2 (2026-05-08). v3.0 §6.1
+  documents this as the open reference primitive. **RESOLVED**.
+
+- **Store public API stability commitment.** Per D6 / D41 (PO.03), 36 PUBLIC types in
+  `io.onde.store.*` and 44 INTERNAL types in `io.onde.store.internal.*`. v3.0 §9.1
+  documents the split. **RESOLVED**.
+
+- **Aspirational status mismatch for three modules.** v2.3 marked Witness as "post-v1
+  (roadmap)" — actually shipped in v1 (Kafka adapter). Marked Connect as "v1 launch
+  (week 7)" — actually post-MVP. Marked Contracts as "v1 launch (week 6)" — actually
+  post-MVP. v3.0 §A + §13 reflect current reality. **RESOLVED**.
+
+- **GitHub URLs pointing at wrong organisation.** Was `github.com/onde-io/*`. v3.0 uses
+  `github.com/aryamind-tech/*` throughout (verified by Phase 5 grep — no stale `onde-io/`
+  URL remains in the spec body). **RESOLVED**.
+
+### New finding surfaced by Phase 5 cross-reference check
+
+**Finding C-1 (BUSL stragglers in three READMEs).** The READMEs in `onde-adapters`,
+`onde-connect`, and `onde-contracts` still reference "Business Source License 1.1" or
+"BUSL" in their license sections. Their LICENSE files were updated in 09.03 to the
+proprietary commercial template; the README prose was not. The canonical license per repo
+is the LICENSE file, not the README, and v3.0 cross-references the LICENSE files; v3.0 is
+not blocked by this. Follow-up: a small README sweep across these three repos to align
+license prose with the LICENSE file content.
+
+**Effort:** 30 minutes — three README edits, three single-line commit/push pairs.
+**Trigger:** can be done at any point before customer-facing repo-level review; not
+gating any other prompt.
+
+## 07.05 mTLS deferral — clarified scope (2026-05-08)
+
+Phase 2 investigation C of 09.04 verified the mTLS shipped status:
+
+- `OndeNodeServer.start()` (private static method, the all-options overload) currently
+  throws `IllegalStateException` when `config.tlsEnabled() == true`. Every test path uses
+  `tlsEnabled(false)`.
+- Per-node ECDSA P-256 identity (`NodeIdentity`), event-level signing (`EventSigner`),
+  event-level verification (`SignatureVerifier`) are all shipped at v0.1.0.
+- Node-to-node mTLS handshake on cluster join, certificate exchange, trust store, and
+  rotation are **not shipped at v0.1.0**.
+- Production multi-node deployment relies on private-network or VPN isolation.
+
+Logged here so security reviewers reading future findings know the mTLS status is
+explicit, not silently absent. Documented in v3.0 §13.10 with the trigger to revisit:
+"first paying Store customer with multi-node deployment requiring transport encryption."

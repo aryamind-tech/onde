@@ -1346,3 +1346,74 @@ License boundary verified clean: `onde-sdk-java-core` (Apache 2.0) imports nothi
 
 **Reference:** `onde-store/docs/api-classification-FINAL.md` for the complete table of types
 per package, the four-signal audit method, and the rationale per type.
+
+
+## D42 — Spec rewrite v2.3 → v3.0 (RESOLVED)
+
+**Date:** 2026-05-08.
+
+Spec rewritten as v3.0 incorporating all decisions D13–D41 plus the locked strategic
+decisions S1–S18 in `docs/STRATEGY_DECISIONS.md`. v2.3 retained as historical record
+(`docs/onde_technical_spec_v2.3.docx`); v3.0 is the new canonical spec
+(`docs/onde_technical_spec_v3.0.md`, Markdown source — `.docx` packaging is a one-line
+pandoc conversion deferred to follow-up).
+
+**Substantive changes incorporated:**
+
+- Module taxonomy expanded from 7 modules to 13 (added `onde-protocol`, `onde-verify-wasm`,
+  `onde-sdk-java-pro`, `onde-adapters`, `onde-verify-python` as first-class spec entries).
+- License model corrected: proprietary commercial across the commercial layer (NOT BUSL —
+  reverted in 09.03).
+- Canonical encoding documented as length-prefixed binary per `HashComputer.preimage()`,
+  not "canonical CBOR." Byte-precise algorithm in §3.3 with two golden test vectors
+  (Vector A: 123-byte preimage / Vector B: 219-byte preimage) and a non-normative Python
+  reference. Cross-impl conformance corpus at
+  `onde-verify-python/tests/fixtures/canonical-vectors.json`.
+- `EventSigner` placement in `onde-sdk-java-core` (Apache 2.0) per 07.06.2 documented as
+  the open reference primitive every alternate-language producer must produce
+  byte-compatible signatures against.
+- Store API classification (PUBLIC vs INTERNAL) embedded in §9.1 with cross-reference to
+  `onde-store/docs/api-classification-FINAL.md` per D41.
+- Dual payload mode (PM.01, D32–D40) reflected as a first-class §5 — confirmed shipped
+  per Othman's 09.04 confirmation.
+- Distribution model: §10 documents Maven Central + GitHub Releases + static site for the
+  open layer; private direct delivery for commercial; **explicit no public Docker Hub at
+  any tier** rule.
+- Onde acronym ("Open Notarization for Distributed Events") locked at §1.2.
+- groupId convention `ma.aryamind.onde` for open-layer Maven Central artefacts; legacy
+  `io.onde:*` retained for proprietary private-channel artefacts.
+- §13 "Out of MVP scope" consolidated 11 deferred features into a 4-column table
+  (Feature / Why deferred / Trigger to revisit / Reference).
+- §T16 Public Transparency Mode removed entirely (no customer demand).
+- §T28 renamed "Cryptographic primitives" describing only what ships; mTLS portion moved
+  to §13.10 with explicit trigger.
+- §T1 Four Principles wrong-formula deletion: v2.3 §T1 stated `event id = SHA256(payload +
+  parent_hash + producer_seq + producer_pub_key)`. Phase 2 investigation A confirmed zero
+  implementations matched this formula (no `producer_seq` field exists anywhere in the
+  codebase). Stale documentation artefact, not a behaviour change. Deleted in v3.0; the
+  corrected algorithm is in §3.3.
+
+**Phase 2 investigations recorded:**
+
+- **A. §T1 wrong-formula search** — zero matches; §T1 deleted.
+- **B. Aggregation in Store** — zero coverage in onde-store; runtime in
+  `onde-sdk-java-pro` (post-MVP placeholder); T11/T12/T13 → §13.9.
+- **C. mTLS shipped status** — `OndeNodeServer.start()` throws when `tlsEnabled=true`;
+  transport-layer mTLS is post-MVP; T28 mTLS portion → §13.10.
+
+**Validation gate dependencies.** v3.0 is the input to:
+
+- 09.06 (Python cross-implementation verifier) — uses §3.3 + the JSON fixture as its
+  conformance harness.
+- 09.07 (alignment audit) — measures shipped code against this spec.
+
+The validation gate gates publication of `0.1.0` artefacts to Maven Central / GitHub
+Releases / static site (`STRATEGY_DECISIONS.md` §S11).
+
+**Tag.** `spec-v3.0` created locally on the `onde` meta-repo. Tag promotion to remote is
+gated on 09.07 (alignment audit) per the prompt's hard rule.
+
+**Reference:** `docs/onde_technical_spec_v3.0.md` for the spec itself;
+`docs/spec-v2.3-to-v3.0-changelog.md` for the structural changes;
+`docs/spec-v3.0-drift-report.md` for the audit + Phase 5 verification;
+`docs/spec-v3.0-outline.md` for the outline + Phase 2 investigations + golden vectors.

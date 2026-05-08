@@ -320,3 +320,154 @@ in the prompt, applying:
 
 I'll stop again at the end of Phase 2 (before Phase 3 known-issues fixes are applied) so you
 can do a structural review of the v3.0 outline before I commit to detail.
+
+---
+
+## Phase 5 verification (post-write, 2026-05-08)
+
+The grep checks specified in the prompt's Phase 5, run against the finished v3.0 spec
+(`docs/onde_technical_spec_v3.0.md`). Section-boundary lookup table for context:
+
+```
+§1–§12 normative body  : lines 13–1295
+§13 Out of MVP scope   : lines 1296–1317
+§14 Appendix A         : lines 1320–1341
+§14 Appendix B         : lines 1342–1386
+§14 Appendix C         : lines 1387–1426
+§14 Appendix D         : lines 1427–end
+```
+
+### Negative checks (stale references must not appear in the normative body)
+
+```
+$ grep -n "Onde Core" docs/onde_technical_spec_v3.0.md
+1467:- Module names: "Onde Core" → "Onde Protocol"; …                  ← Appendix D ✓
+
+$ grep -n "onde-core" docs/onde_technical_spec_v3.0.md
+1350:| D13 | onde-core → onde-protocol rename + onde-store extraction  ← Appendix B ✓
+1352:| D15 | Server-side classes in onde-core go to onde-store …       ← Appendix B ✓
+1467:- Module names: …; "onde-core" → "onde-protocol"; …               ← Appendix D ✓
+
+$ grep -n "onde-server" docs/onde_technical_spec_v3.0.md
+1468:  "onde-server" → "onde-store".                                   ← Appendix D ✓
+
+$ grep -n "BUSL" docs/onde_technical_spec_v3.0.md
+1353:| D20 | SDK / CLI carry-over BUSL dependency on store-server …    ← Appendix B ✓
+1438:- License model corrected: BUSL → proprietary commercial …        ← Appendix D ✓
+1469:- License: "BUSL" / "Business Source License" …                   ← Appendix D ✓
+
+$ grep -n "Business Source License" docs/onde_technical_spec_v3.0.md
+1469:- License: "BUSL" / "Business Source License" …                   ← Appendix D ✓
+
+$ grep -in "docker hub" docs/onde_technical_spec_v3.0.md
+876:Docker Hub** (`STRATEGY_DECISIONS.md` §S10) — images deliver via private container …  ← §8.1 ✓
+1175:- **No public Docker Hub at any tier.** …                          ← §10.3 ✓
+
+$ grep -n "canonical CBOR" docs/onde_technical_spec_v3.0.md
+1438:  NOT "canonical CBOR" as some earlier prose claimed.             ← Appendix D ✓
+```
+
+**All hits accounted for. Zero stale references in the §1–§12 normative body. The two
+"Docker Hub" hits in §8.1 and §10.3 are negative-context "No public Docker Hub" warnings,
+which is exactly where the prompt's Phase 5 spec said they were allowed.**
+
+### Positive checks (required references must appear)
+
+```
+$ grep -c "ma.aryamind.onde" docs/onde_technical_spec_v3.0.md
+12
+
+$ grep -c "Open Notarization for Distributed Events" docs/onde_technical_spec_v3.0.md
+2     # title block + §1.2
+
+$ grep -cE "length-prefixed|HashComputer" docs/onde_technical_spec_v3.0.md
+3
+
+$ grep -c "io.onde.store.internal" docs/onde_technical_spec_v3.0.md
+6
+
+$ grep -c "EventSigner" docs/onde_technical_spec_v3.0.md
+8
+
+$ grep -c "private direct delivery" docs/onde_technical_spec_v3.0.md
+2     # §10.2 + §10.3
+
+$ grep -c "ma.aryamind.onde:onde-protocol" docs/onde_technical_spec_v3.0.md
+2     # §6 SDK Core mention + Appendix A coordinates table
+```
+
+All positive references present. Phase 5 grep acceptance: **PASS**.
+
+### Golden-vector byte-exactness re-verification
+
+Both vectors in §3.3 of the spec, and both vectors in
+`onde-verify-python/tests/fixtures/canonical-vectors.json`, were re-verified against the
+Python reference implementation of the §3.3 algorithm. **All four vector instances
+(2 spec inline + 2 JSON fixture) reproduce byte-identical preimage bytes and SHA-256
+hashes.**
+
+Vector A had a transcription error in the spec's display block (one extra zero byte;
+124 bytes instead of 123). The error did NOT affect the SHA-256 (the hash was generated
+by the same Python that generated the preimage; the displayed hex was hand-rolled and
+inadvertently misaligned). Fixed pre-commit; verified post-fix.
+
+### Cross-reference checks against READMEs
+
+Confirmation that v3.0 module taxonomy matches reality across all 13 repos:
+
+| Repo | Spec match | Notes |
+|------|:----------:|-------|
+| onde-protocol | ✓ | License, distribution, coordinates align with v3.0 §A + per-repo README |
+| onde-verify | ✓ | Same |
+| onde-verify-wasm | ✓ | Same |
+| onde-sdk-java | ✓ | Apache 2.0; publishing artefact `onde-sdk-java-core` per 07.06 split |
+| onde-verify-python | ✓ | Validation-gate test artefact; matches §A |
+| onde-witness | ✓ | Proprietary commercial; Kafka adapter at v0.1.0 |
+| onde-store | ✓ | Public/internal split per `api-classification-FINAL.md` |
+| onde-cli | ✓ | Proprietary (post-09.03 flip) |
+| onde-adapters | partial | LICENSE OK; **README still says BUSL** — Finding C-1 |
+| onde-connect | partial | LICENSE OK; **README still says BUSL** — Finding C-1 |
+| onde-contracts | partial | LICENSE OK; **README still says BUSL** — Finding C-1 |
+| onde-sdk-java-pro | ✓ | Post-MVP placeholder; matches §A + §13.9 |
+| onde (meta) | ✓ | CC-BY-4.0 + Apache 2.0 |
+
+**Finding C-1 (BUSL stragglers in three READMEs).** `onde-adapters`, `onde-connect`, and
+`onde-contracts` README files still reference "Business Source License 1.1" / "BUSL" in
+their license sections. Their LICENSE files were updated in 09.03 to the proprietary
+commercial template; the README prose was not. This is a follow-up README sweep, not a
+v3.0 blocker — the canonical license per repo is the LICENSE file, not the README, and
+v3.0 cross-references the LICENSE files rather than the README prose. Logged to
+`findings.md` for a follow-up README sweep.
+
+### Implementability check (per prompt Phase 5.3)
+
+For each section describing protocol, format, or cryptography, the implementability
+question: "could a Python or Go developer reading only this section produce a
+byte-compatible implementation?"
+
+- **§3.3 Canonical encoding** — Yes. The algorithm is given byte-precisely. The
+  non-normative Python reference reproduces the algorithm. Two golden test vectors with
+  full preimage hex + SHA-256 hash anchor conformance.
+- **§3.4 Signature scheme** — Yes. ECDSA-P256 over the preimage with SHA-256, DER-encoded
+  signature. The "prehashed equivalence" callout clarifies the language-API choice doesn't
+  change wire format.
+- **§3.5 HLC** — Wire encoding (big-endian signed int64) is precise; HLC generation
+  strategy is correctly out of scope.
+- **§3.6 Producer identity** — Yes. `SHA-256(DER(SubjectPublicKeyInfo(public_key)))` is
+  byte-precise.
+- **§4.1 OWP file structure** — Yes for the envelope; full schema cross-referenced to
+  `OWP_SPECIFICATION.md` v1.0.0.
+- **§5.2 By-reference payload** — Yes. `ContentRef` schema inline; mode detection
+  algorithm given.
+
+**Implementability check: PASS** for the cryptographic-and-format core. 09.06 is the
+runtime test.
+
+---
+
+## Phase 5 verdict
+
+The v3.0 spec passes every grep check, every golden-vector byte-exactness check, and the
+implementability check. The single follow-up Finding C-1 (BUSL stragglers in three
+READMEs) is logged in `findings.md` for a separate README sweep; it does not block v3.0
+publication or the validation gate.
