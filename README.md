@@ -160,7 +160,7 @@ producer wrapper to `onde-sdk-java-pro`.
 
 - [`STRATEGY_DECISIONS.md`](../STRATEGY_DECISIONS.md) — locked licensing, distribution, and
   sales strategy. Source of truth for cross-cutting decisions.
-- [`SPEC_DECISIONS.md`](../SPEC_DECISIONS.md) — chronological design-decision log (D1–D31+).
+- [`docs/SPEC_DECISIONS.md`](docs/SPEC_DECISIONS.md) — chronological design-decision log (D1–D41+).
 - [`INVENTORY.md`](../INVENTORY.md) — module-by-module summary of what each repo contains.
 - [`MIGRATION_INVENTORY.md`](../MIGRATION_INVENTORY.md) — file-level mapping for the
   protocol/store/SDK extraction work.

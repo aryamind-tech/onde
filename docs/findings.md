@@ -280,6 +280,17 @@ Once the categorization is decided, the actual movement is mechanical (sed acros
 + re-run tests). Estimate 1-2 hours of focused work for an attentive reviewer; not
 appropriate for unattended overnight execution.
 
+**RESOLVED 2026-05-08 (PO.03):** human-driven classification + mechanical move complete. 36
+types classified PUBLIC and kept in `io.onde.store.X`; 44 types moved to
+`io.onde.store.internal.X`. Three small refactors (Gate 1.5-authorised) accompany the move
+to keep public method signatures from leaking internal types: new `SegmentDirectory` and
+`MultiBackupStatus` interfaces narrow the `ProducerContext.segments()` and
+`OndeNodeServer.multiBackup()` return types; new `OndeEventProtoCodec` utility removes a
+public→internal import from `ReplicationStreamClient`. Test counts unchanged (270/270 in
+onde-store, 21/21 in onde-cli, 27/27 in onde-sdk-java-pro). Signal A re-verified clean
+(zero `io.onde.store.*` imports in `onde-sdk-java-core`). See SPEC_DECISIONS D41 and
+`onde-store/docs/api-classification-FINAL.md` for the per-type table and rationale.
+
 ## 10.06 — K8s test plan defers image delivery to 07.02 (2026-05-08)
 
 The 10.06 prompt assumes 07.02 (Witness private delivery) and 08.01 (Store private delivery)

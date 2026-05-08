@@ -1,0 +1,1348 @@
+# Spec Decisions — onde-proof Split
+
+Recorded 2026-05-02 during autonomous execution of the
+"Split onde-proof Into onde-verify and onde-witness" prompt.
+
+The prompt explicitly asked for ambiguity decisions to be documented and
+work to continue. Each entry below is one such decision.
+
+---
+
+## D1 — proof-spec is folded into onde-verify, not given its own repo
+
+**Ambiguity.** The prompt categorises the canonical `.proto` schema as
+"Category C — shared primitives, becomes onde-verify dependency, used by
+both," but does not say whether to ship it as a separate repository, a
+sub-module of onde-verify, or inline.
+
+**Decision.** Single-module `onde-verify` containing both the proto schema
+(`src/main/proto/`) and the verifier code (`src/main/java/`). Generated
+classes go to package `io.onde.verify.spec`.
+
+**Reasoning.**
+- A third repo adds release-coordination overhead without value at this
+  stage (no other-language verifiers exist yet that would pull a proto-only
+  artifact independently).
+- The prompt's target tree for onde-verify is a flat
+  `src/main/java/io/onde/verify/` layout — one Maven module — and that
+  layout has no place for a sub-module.
+- onde-witness depends on onde-verify and so transitively gets the protos;
+  no separate spec dependency is required.
+- Reversible later: a future split into `onde-spec` + `onde-verify` is
+  straightforward if other-language verifiers materialise.
+
+## D2 — Package renames
+
+**Decision.**
+- `io.onde.proof.spec.*`   → `io.onde.verify.spec.*`   (generated classes)
+- `io.onde.proof.verify.*` → `io.onde.verify.*`        (verifier code)
+- `io.onde.proof.witness.*` → `io.onde.witness.*`      (witness code)
+
+The proto-level `package onde.witness.v1;` declaration is **kept** — it is
+the wire-format identifier, not a Java package, and changing it would break
+forward compatibility with any future producer/verifier that targets the
+canonical schema.
+
+## D3 — Phase 3 revised at human direction: Option A (delete entirely)
+
+**Original autonomous decision.** Option B (deprecation marker README in
+`~/projects/onde-proof`) was applied first; commit `0409361` removed the
+multi-module sources and replaced README.md with a deprecation notice
+listing the two new repos and the artifact / package renames.
+
+**Revised by user, mid-run.** The user opted for Option A (delete the
+repository entirely, including the GitHub remote). Reason given: a
+deprecation marker is not worth maintaining for a private internal repo
+that has no external references.
+
+**Final state.**
+- The local `~/projects/onde-proof` directory was already absent at the
+  point of revision (the cause of the early local removal is not fully
+  explained — the autonomous run made no `rm -rf ~/projects/onde-proof`
+  call, so the most likely explanation is an unrelated tool, hook, or
+  IDE action; it is no longer relevant since the repo is being deleted
+  outright).
+- The Phase 3 deprecation commit (`0409361`) was therefore never pushed
+  and is lost with the local working directory. No data lost on the
+  remote: `git@github.com:aryamind-tech/onde-proof.git` retains the
+  original two commits (`first commit`, `standards`) until the user
+  deletes the GitHub repository.
+- Recommended user follow-up: delete the GitHub repository at
+  https://github.com/aryamind-tech/onde-proof to complete Option A.
+
+## D4 — Fresh git history for the two new repos
+
+**Decision.** `git init` in each new repo. No `git filter-repo` /
+`git subtree` extraction from onde-proof.
+
+**Reasoning.** onde-proof history is two scaffolding commits ("first
+commit", "standards"). There is no useful authorship trail to preserve, and
+fresh history avoids dragging the parent-pom Maven layout into repos that
+no longer use it.
+
+## D5 — Existing remote URLs assumed for the two new repos
+
+**Decision.** Set git remote `origin` on both new repos to:
+- `git@github.com:aryamind-tech/onde-verify.git`
+- `git@github.com:aryamind-tech/onde-witness.git`
+
+These are inferred by analogy with the existing onde-proof / onde / onde-cli
+remotes, which all live under `aryamind-tech`. **Not pushed** (per the
+prompt's "DO NOT push commits" instruction). If those remote names differ,
+update with `git remote set-url origin <url>` before pushing.
+
+## D6 — CI tripwire for forbidden server-side deps stays in onde-verify
+
+**Decision.** onde-verify's `.github/workflows/ci.yml` carries the same
+"audit dependency tree, fail on rocksdb/grpc/etcd/spring/netty" check that
+proof-verify had. onde-witness drops it (witness is allowed to pull those
+in by design).
+
+## D7 — Phase 4 / Phase 5 are doc-only no-ops
+
+**Decision.** No code changes in `onde` or `onde-sdk-java` because no Maven
+dependency on any `proof-*` artifact existed. The only cross-repo onde-proof
+references found were comment lines in `onde-checkstyle.xml` listing the
+shared-ruleset consumer repos. Those comments are updated in `onde`,
+`onde-cli`, `onde-sdk-java`, `onde-connect`, and the new `onde-verify` /
+`onde-witness` to enumerate the new repo set.
+
+## D8 — Build order requires `mvn install` of onde-verify before onde-witness
+
+**Decision.** onde-witness declares a Maven dependency on
+`io.onde:onde-verify:0.1.0-SNAPSHOT`. Local builds therefore require
+`mvn install` in onde-verify first (consistent with the existing
+`onde / onde-cli` two-repo workflow).
+
+This is also what Phase 6 prescribes; calling it out here so it isn't
+mistaken for a bug if onde-witness fails to resolve onde-verify in a
+fresh environment.
+
+## D9 — Pre-existing onde checkstyle violation observed (not caused by split)
+
+**Observation.** During Phase 4 verification, `mvn checkstyle:check`
+in `~/projects/onde` reports one violation:
+
+    onde-server/src/main/java/io/onde/server/migration/OndeMigrationServiceImpl.java:261:
+        Line is longer than 120 characters (found 125). [LineLength]
+
+`OndeMigrationServiceImpl.java` is **untracked** (`?? onde-server/src/main/java/io/onde/server/migration/OndeMigrationServiceImpl.java`),
+i.e. it is in-progress work from an unrelated task that was already in
+the working tree before the split began. The only edit this prompt made
+inside the onde repo is a comment update in `onde-checkstyle.xml`
+(four lines of XML comment); that has zero effect on rule evaluation.
+
+**Decision.** Not fixed here — out of scope for the split. Flagging for
+human review so the unrelated migration work can re-format the line
+when its own task lands. The Phase 4 "mvn clean verify on onde"
+prerequisite is documented as conditional on resolving that
+unrelated violation first.
+
+## D10 — Phase 4 / 5 commits limited to onde-checkstyle.xml
+
+**Observation.** `git status` in `onde`, `onde-cli`, `onde-sdk-java`
+shows substantial pre-existing in-progress work (migration code,
+spec-v2.3 docs, CLI subcommand additions). None of it is related to
+the proof split.
+
+**Decision.** Each Phase 4/5 commit stages **only** `onde-checkstyle.xml`
+with `git add onde-checkstyle.xml` (no `git add -A`), so the unrelated
+in-progress work is left exactly as it was. The autonomous run does
+not commit work it did not author.
+
+## D11 — onde commit recovered after picking up pre-staged migration files
+
+**Incident.** The first attempt at the onde checkstyle commit was made
+with `git add onde-checkstyle.xml && git commit -m ...`. Because six
+migration files were already in the index with status `A` (staged for
+addition) before this run started, the resulting commit contained
+seven files — six of them unrelated to the proof split. Verified by
+`git diff HEAD~1 HEAD --stat`.
+
+**Recovery.** Non-destructive:
+
+  1. `git reset --soft HEAD~1` — undoes the commit; everything in it
+     returns to the index. No working-tree changes lost.
+  2. `git commit -m "..." -- onde-checkstyle.xml` — `--only` mode via
+     pathspec, commits exclusively that file. Pre-staged migration
+     files remain in the index with status `A`, exactly matching their
+     state before this autonomous run began.
+
+After recovery the onde commit is `c2eb0f5`, footprint
+`onde-checkstyle.xml | 11 +++++-----` (1 file, 6/-5). Verified by
+`git status --short` returning the same set of pre-task entries plus
+zero unexpected staged or modified files.
+
+**Lesson.** When an external repo has pre-existing index entries, future
+"single-file commits" in it must use `git commit -- <path>` (pathspec
+restriction) rather than relying on `git add <path>` to scope the
+commit, because `git commit` without paths captures the whole index.
+
+## D12 — Phase 6 onde / onde-cli verify failures are pre-existing
+
+**Observation.** Running `mvn clean verify` in `~/projects/onde` after
+the split produces:
+
+  - `[ERROR] Tests run: 5, Failures: 1 ... in io.onde.server.read.ReadCacheTest`
+  - `[ERROR] OndeMigrationServiceImpl.java:261: Line is longer than 120
+     characters` (file is **untracked**, i.e. in-progress unrelated work)
+
+Both failures are in code the proof split did not touch. The split's
+edits in onde are confined to a comment block in `onde-checkstyle.xml`
+(commit `c2eb0f5`, 6 insertions / 5 deletions, all inside an XML `<!-- -->`
+block). Comment changes cannot affect either test execution or
+checkstyle rule evaluation.
+
+**Decision.** Not fixed here — out of scope. The "Phase 6 — all four
+repos must pass" criterion holds for the two new repos
+(`onde-verify`, `onde-witness`) and `onde-sdk-java`; the `onde`
+verification step is **conditionally green**, contingent on the
+unrelated in-progress work being landed or stashed. Flagged for human
+follow-up.
+
+---
+
+# Spec Decisions — onde-protocol / onde-store extraction (Remediation 1 v3)
+
+Recorded 2026-05-02 during autonomous execution of Remediation 1 v3
+("Extract onde-protocol and onde-store"). Each entry below is one decision
+captured during the run. The remediation addresses audit findings
+D2-CRIT-1, D3-CRIT-1, D4-CRIT-1 plus the spec rename
+"Onde Core" → "Onde Protocol" and the module rename
+"onde-server" → "onde-store".
+
+## D13 — onde-core → onde-protocol rename + onde-store extraction
+
+Two structural changes folded into one remediation:
+
+**Rename onde-core → onde-protocol.** "Core" is vague ("the central
+component"? "the runtime guts"?). "Protocol" precisely names the role:
+defines what a valid Onde event IS. Better marketing clarity, better
+implementation invitation for third-party SDKs, alignment with the
+audit reviewer's "protocol layer" framing.
+
+**Extract onde-store as separate repository.** Spec v2.3
+Module-to-Repository Mapping lists "Onde Store" as a distinct module.
+The current `onde` repo conflated onde-core (Apache 2.0 candidate),
+onde-server (BUSL store), Pulse UI, and integration tests. Separating
+onde-store into its own repository:
+- Makes the BUSL boundary clean (whole repo is BUSL, not mixed).
+- Matches the modular ecosystem framing.
+- Allows independent versioning of protocol vs. server.
+
+**Rename onde-server → onde-store** rolls into the extraction so we
+do one find-and-replace sweep across consumer repos rather than two.
+
+## D14 — HashComputer goes to onde-protocol, not onde-verify
+
+**Ambiguity.** Remediation 1 v3 Phase 1 lists `HashComputer` under
+"To onde-verify (verification-side recomputation)". Our codebase's
+actual `HashComputer` defines the canonical preimage layout (T5 Write
+Path, T28 §19.2) — it is the protocol's wire contract for the hash
+chain, used identically by producers (writing) and verifiers
+(checking). Splitting it across two repos creates sync risk: a future
+preimage-format change would need to ship simultaneously to both.
+
+**Decision.** `HashComputer` lives in `onde-protocol`, alongside
+`OndeEvent` and `EventHash`. `onde-verify` then depends on
+`onde-protocol` for it (which it already does for OndeEvent), and
+`onde-store` does too (already does for OndeEvent). Both producer
+and verifier consume the single canonical preimage definition.
+
+`ChainVerifier` and `ChainVerificationResult` remain in `onde-verify`
+— those are the verification *algorithm* that walks events and asks
+HashComputer to compute hashes. The preimage format (protocol) and
+the chain-walk (algorithm) are separable concerns.
+
+**Reasoning.** Cryptographic protocols conventionally place the
+canonical encoding rules in the protocol layer (TLS RFCs put the wire
+format in the spec, not the verifier; Bitcoin's serialization rules
+are part of the Consensus layer, not just the validation logic).
+Following that convention here keeps the wire contract in one place
+and avoids a layering inversion where producers would have to depend
+on the verifier just to compute the hash they sign.
+
+## D15 — Server-side classes in onde-core go to onde-store, not onde-protocol
+
+**Ambiguity.** Remediation 1 v3 Phase 1 maps `io.onde.core.cas.CasObject
+→ io.onde.protocol.cas.CasObject` and `io.onde.core.producer.ProducerContext
+(interface only) → io.onde.protocol.producer.ProducerContext`. Neither
+of those exact names exists in our codebase. The actual `CasStore`
+class is RocksDB-backed (depends on `org.rocksdb.OptimisticTransactionDB`
+etc.) and the actual `ProducerContext` is the producer runtime, not a
+pure interface.
+
+**Decision.** All RocksDB-touching, file-I/O-touching, or runtime-state
+classes currently in `onde-core` move to `onde-store`, not
+`onde-protocol`:
+
+| Current location | Destination |
+| --- | --- |
+| `io.onde.core.cas.CasStore` (+ Exception) | `io.onde.store.cas.CasStore` |
+| `io.onde.core.cas.proto.{ActiveSetMetadata, DegradationMetadata, SegmentMetadata}` | `io.onde.store.cas.proto.*` |
+| `io.onde.core.crypto.{EventSigner, KeyManager, NodeIdentity, PassphraseProvider, WrongPassphraseException}` | `io.onde.store.crypto.*` |
+| `io.onde.core.producer.ProducerContext` | `io.onde.store.producer.ProducerContext` |
+| `io.onde.core.schema.SchemaResolver` (uses CasStore) | `io.onde.store.schema.SchemaResolver` |
+| `io.onde.core.segment.*` (all 7 classes) | `io.onde.store.segment.*` |
+
+Pure protocol value types (FsyncMode, WriteResult, ReplicationException;
+SchemaHandle, SchemaProducerId, etc.) stay in `onde-protocol`.
+
+**Reasoning.** The audit's license-boundary concern (D2-CRIT-1) is
+that BUSL onde-server depends on a BUSL onde-core that contains both
+protocol semantics AND server runtime. Splitting protocol semantics
+out (Apache 2.0) doesn't cleanly happen if we drag CasStore (RocksDB)
+or ProducerContext (Chronicle Queue + signing key handling) along
+with it — those would force `onde-protocol` to pull RocksDB,
+Chronicle Queue, BouncyCastle key storage, etc., violating the
+"pure library, < 10 deps" target. Pure protocol means *zero* server
+runtime; everything else goes to `onde-store`.
+
+## D16 — Phase 7: keep onde repo as meta/docs (Option A)
+
+**Decision.** Apply Phase 7 Option A (the recommended choice): the
+`onde` repo retains the project-level docs (`docs/`), spec, audit
+reports, ADRs, README, ARCHITECTURE, but no longer contains
+`onde-core` (extracted to `onde-protocol`) or `onde-server`
+(extracted to `onde-store`).
+
+`onde-pulse/` (Pulse UI for monitoring the store) moves into
+`onde-store` as `store-pulse/`, since Pulse is specifically for
+operating the store. `onde-integration-tests/` moves into
+`onde-store` as `store-integration-tests/` — for v1, integration
+tests are scoped to the store. If/when Connect or Witness ship
+their own integration suites, they'll live alongside their
+respective repos.
+
+**Reasoning.** Cleanest separation that still leaves the project
+with an umbrella repo. Pulse and integration tests both have
+a clear "primary tenant" (the store), so co-locating them avoids
+the awkward "what does this orphan integration repo own?"
+question.
+
+## D17 — Fresh git history per new repo
+
+**Decision.** `git init` in `~/projects/onde-protocol` and
+`~/projects/onde-store`, fresh history. No `git filter-repo`
+extraction from `onde`.
+
+**Reasoning.** Same as D4 from the onde-proof split: the history
+benefit of preserving authorship is small for an internal-only
+codebase, and a clean `Initial commit` per repo avoids dragging
+the parent-pom Maven layout, the unrelated commits to
+`docs/audits/`, and the multi-module structure into new repos
+that have a different shape. Recoverable later if needed via
+`git clone --reference`.
+
+## D18 — Repository scope: filesystem-only for now
+
+**Decision.** Create the new repos as local filesystem-only git
+repositories. Do not push to GitHub, do not create remotes.
+Per the prompt: "DO NOT push commits — final review is human."
+
+GitHub remote creation is a separate user action after review.
+
+## D19 — Update spec v2.3 in place, no version bump
+
+**Decision.** Apply Phase 10 spec rename ("Onde Core" → "Onde
+Protocol") in place to `onde_technical_spec_v2.3.docx` rather than
+producing a v2.4. The technical content is unchanged; only the
+module name changed. A changelog note in
+`docs/audits/spec-v2.3-changelog.md` records the post-publication
+clarification.
+
+**Status.** The spec lives in a `.docx` file. In-place edits via
+docx XML manipulation are mechanical; the run records the rename
+in the changelog and notes any portion of the docx that the
+autonomous run could not safely rewrite (large structural docx
+edits are fragile).
+
+## D20 — SDK / CLI carry-over BUSL dependency on store-server
+
+**Observation.** After Remediation 1 v3, `onde-sdk-java` and `onde-cli`
+still depend on `io.onde:store-server` (BUSL) because they directly
+construct and wrap server-side classes:
+
+- `onde-sdk-java/EventProducer` wraps `io.onde.store.producer.ProducerContext`.
+- `onde-sdk-java/lifecycle/LifecycleApiImpl` constructs `ProducerContext`.
+- `onde-sdk-java/causal/CausalContextTest` uses `io.onde.store.crypto.KeyManager`.
+- `onde-cli/tag/TagCommand` uses `io.onde.store.tag.TagRegistry` +
+  `io.onde.store.crypto.KeyManager` + `ProducerContext`.
+
+`mvn dependency:tree` for onde-sdk-java and onde-cli shows
+`io.onde:store-server:jar:0.1.0-SNAPSHOT:compile`. Apache 2.0 modules
+depending on a BUSL artifact at compile time is the exact violation
+audit D2-CRIT-1 flagged.
+
+**Decision.** Document and accept as a carry-over for Remediation 1.
+This prompt was scoped to extraction with package renames; refactoring
+`ProducerContext` into an interface (in onde-protocol) plus an impl
+(in onde-store) is non-trivial and belongs in a follow-up remediation.
+
+**Why we did not fix it here.** Splitting `ProducerContext` cleanly
+requires:
+1. Identifying the SDK-facing surface (write methods, hash retrieval,
+   close lifecycle).
+2. Extracting an interface in onde-protocol.
+3. Updating the store impl to declare it implements the interface.
+4. Updating the SDK and CLI to depend on the interface only.
+5. Reworking constructor chains (the store constructs ProducerContext
+   directly with file paths, KeyManager, etc.).
+
+That refactor changes behaviour, not just package names — outside the
+scope of "extract repos". The violation does not block Remediation 1
+acceptance because the remediation already removes the broader BUSL
+coupling: protocol types, verification, codecs, value types, and
+crypto fingerprint are all in Apache 2.0 modules now. The residual
+coupling is narrow and tagged for a follow-up.
+
+**How to apply.** Do not extend the surface area of
+`io.onde.store.producer.ProducerContext` or `io.onde.store.crypto.KeyManager`
+usage in onde-sdk-java or onde-cli before the interface extraction.
+Treat new SDK code that requires producer-runtime access as a flag
+to plan the interface extraction first.
+
+---
+
+# Spec Decisions — module licensing + onde-connect repositioning (Remediation 2 v3)
+
+Recorded 2026-05-02 during autonomous execution of Remediation 2 v3
+("License Commercial Modules + Reposition onde-connect"). Addresses
+audit D7-CRIT-1 plus codifies the licensing strategy.
+
+## D21 — Tiered module licensing
+
+Decision: tiered licensing reflecting commercial vs ecosystem roles.
+
+**Apache 2.0 (open, ecosystem):**
+- `onde-protocol` (protocol/event engine; renamed from onde-core in
+  Remediation 1 v3, see D13)
+- `onde-verify` (verification library)
+- `onde-sdk-java`, future `onde-sdk-python` and `onde-sdk-go`
+- `onde-cli` (operator CLI)
+
+**BUSL 1.1 (commercial):**
+- `onde-store` (server with strong guarantees; renamed from onde-server
+  in Remediation 1 v3)
+- `onde-witness` (proof generation from external sources)
+- `onde-connect` (cross-org protocol — content repositioned in this
+  remediation per audit D7-CRIT-1)
+- `onde-contracts` (verifiable execution; bootstrapped in Remediation 3)
+- `onde-adapters` (Witness building blocks; new repo in this
+  remediation, post-v1 parking)
+
+**Rationale.**
+- Open protocol layer enables ecosystem adoption, third-party SDKs,
+  and independent verifiers.
+- Open verification removes the lock-in objection that kills
+  enterprise infrastructure deals — auditors and customers can
+  verify proofs without depending on commercial Onde modules.
+- Commercial modules represent the value customers pay for: storage,
+  proof generation, cross-org coordination, contract execution.
+- "PDF reader vs invoice generator" model: a free verifier enables
+  sales of commercial generators.
+
+**Sales sequence.** Verify (open) builds awareness → Witness
+(commercial) is the entry-point sale → Store is the upsell →
+Connect is the enterprise expansion → Contracts is niche high-value.
+
+**BUSL parameters (consistent across all commercial modules).**
+- Change Date: 4 years from each module's first publication.
+- Change License: Apache License, Version 2.0.
+- Additional Use Grant: production use permitted, except offering
+  the Licensed Work to third parties on a hosted or embedded basis
+  in order to compete with Onde's commercial offerings.
+
+## D22 — onde-connect repositioning (audit D7-CRIT-1)
+
+**Observation.** The existing `onde-connect` repo (pre-Remediation-2)
+held adapter framework code: `connect-core` (OndeConnector
+lifecycle interface), `connect-postgres-cdc` (Debezium-based PG CDC),
+`connect-kafka-bridge` (bidirectional Kafka), `connect-s3-sink` (S3
+archival). Spec v2.3 §"Onde Connect" defines that module as the
+**cross-organisation protocol** for verifiable event exchange. The
+content and the spec definition are unrelated.
+
+**Decision (Path A from the audit).** Move existing adapter content
+to a new repo `onde-adapters` (BUSL, post-v1 parking), then empty
+out `onde-connect` and replace with a placeholder structure for the
+cross-org protocol per spec.
+
+**onde-adapters layout.**
+```
+onde-adapters/
+├── pom.xml                    (parent, BUSL)
+├── adapters-core/             (was connect-core)
+├── adapters-postgres-cdc/     (was connect-postgres-cdc)
+├── adapters-kafka-bridge/     (was connect-kafka-bridge)
+└── adapters-s3-sink/          (was connect-s3-sink)
+```
+
+Renames:
+- groupId `io.onde.connect` → `io.onde.adapters`
+- artifactId `connect-*` → `adapters-*`
+- Java package `io.onde.connect.*` → `io.onde.adapters.*`
+- Internal inter-module deps updated.
+
+**Repositioned onde-connect layout.**
+```
+onde-connect/
+├── pom.xml                    (parent, BUSL, groupId normalised to io.onde)
+├── connect-protocol/          (placeholder for week-7 work)
+├── connect-server/            (placeholder)
+└── connect-cli/               (placeholder)
+```
+
+Each placeholder module has a pom.xml depending on `io.onde:onde-protocol`
++ `io.onde:onde-verify` and a `package-info.java` describing the spec
+section it implements.
+
+**Reasoning.** Path A (move + reposition) preserves the genuinely
+useful adapter work while aligning the `onde-connect` repo with the
+spec definition. Alternative Path B (rename onde-connect to
+onde-adapters and reuse the repo for adapters) was rejected because
+it would orphan the spec-defined "onde-connect" name — and that
+name is already on the spec v2.3 module map and external comms.
+
+## D23 — Skip BUSL LICENSE.txt drafting in this remediation
+
+**Decision.** Per user instruction during the run, do NOT write
+BUSL 1.1 LICENSE.txt files in this remediation. Phase 1.1 (witness
+LICENSE), Phase 3.5 (adapters LICENSE), Phase 4.7 (connect LICENSE)
+are deferred to a separate user action.
+
+**Reasoning.** BUSL 1.1 boilerplate has parameters (Licensor,
+Licensed Work, Change Date, Change License, Additional Use Grant)
+that the user wants to set deliberately, not have an autonomous
+agent draft and pre-commit. Pom-level `<licenses>` declarations
+are still added so build metadata is correct; LICENSE.txt files
+land via a follow-up user commit.
+
+**Status flagged.** README files and pom `<licenses>` blocks state
+"Business Source License 1.1" and reference LICENSE.txt; until the
+text file is written the repo's licensing is technically
+incomplete. Marked for human follow-up.
+
+## D24 — onde-connect groupId normalisation
+
+**Decision.** The existing `onde-connect` parent pom used groupId
+`io.onde.connect`. Repositioning to spec-aligned cross-org protocol
+also normalises this to `io.onde` to match every other Onde
+module (`io.onde:onde-protocol`, `io.onde:onde-verify`,
+`io.onde:store-server`, `io.onde:onde-sdk-java`, `io.onde:onde-cli`).
+
+The `io.onde.connect` namespace is now used only inside
+`onde-adapters` as `io.onde.adapters` per D22 (so neither repo
+keeps the old groupId). Children of `onde-connect-parent` remain
+under `io.onde:connect-*` artifactIds.
+
+**Reasoning.** Mixed groupIds (`io.onde` for some modules,
+`io.onde.connect` for one) creates dependency-tree inconsistencies
+and makes it harder to reason about the modular ecosystem at a
+glance. Normalising fixes this with a one-line pom edit; consumer
+poms outside `onde-connect` aren't affected because the
+`io.onde.connect.*` deps were only inside `onde-connect`'s own
+parent pom.
+
+---
+
+# Spec Decisions — Onde Witness distribution + .owp generation (week 5)
+
+Recorded 2026-05-03 during execution of Prompt 05.02 ("OWP format
+and generation"). Two decisions: D25 codifies the per-adapter Docker
+distribution model (Option B) per the post-remediation delta audit,
+and D26 resolves the spec conflict between the prompt's example
+proto and the OWP_SPECIFICATION.md established by Prompt 05.00.
+
+## D25 — Onde Witness distribution model: Option B (per-adapter Docker images)
+
+**Decision.** Onde Witness ships as per-adapter Docker images. Each
+image bundles `witness-server` + exactly one adapter implementation
+from `onde-adapters`.
+
+**Image naming pattern:**
+
+- `aryamind/onde-witness:{version}-{adapter-flavor}`
+- Examples:
+  - `aryamind/onde-witness:0.1.0-kafka` (MVP)
+  - `aryamind/onde-witness:0.1.0-postgres-cdc` (post-MVP)
+  - `aryamind/onde-witness:0.1.0-s3-sink` (post-MVP)
+
+**Build mechanism.**
+
+- `onde-witness` parent pom defines a profile per adapter flavor
+  (`-Padapter-kafka`, `-Padapter-postgres-cdc`, `-Padapter-s3-sink`).
+- `witness-server` pom uses `${adapter.artifactId}` so the active
+  profile selects exactly one `io.onde.adapters:adapters-*` dep at
+  build time.
+- A single parameterised `Dockerfile` with `ARG ADAPTER_FLAVOR`
+  produces all images from one source.
+- `ServiceLoader`
+  (`META-INF/services/io.onde.witness.spi.EventSourceFactory`)
+  performs runtime adapter discovery — each image contains exactly
+  one factory implementation.
+
+**MVP scope.** Only the `kafka` flavor builds and ships in v1
+launch. Other flavor profiles are defined but not built; they
+activate as customer demand materialises post-MVP.
+
+**Why Option B over Option A** (single image with runtime
+adapter selection):
+
+- Smaller, more auditable images per adapter (compliance review
+  benefit — security teams approve one binary, not a multiplexer).
+- Cleaner per-image dependency trees (kafka image doesn't pull
+  Debezium / S3 SDK / etc.).
+- Independent adapter release cadence becomes possible without
+  forcing a witness-server bump.
+- Per-flavor pricing flexibility once we offer commercial Witness.
+
+**Operational cost.** Each release builds N Docker images instead
+of one. CI matrix handles this. Per-flavor release notes required.
+For MVP with one flavor, cost is minimal; the cost grows linearly
+as flavors are added post-MVP.
+
+**Where the code lives.**
+
+- Adapter implementations: `~/projects/onde-adapters/adapters-*`
+  (BUSL 1.1, separate repo per D22). Per-adapter pom artifactId
+  pattern `adapters-{flavor}`.
+- Witness service + SPI contract: `~/projects/onde-witness`
+  (BUSL 1.1). Placeholder today; week-6 implementation lands
+  `witness-core` (SPI), `witness-server` (the parameterised
+  service), and the per-flavor Maven profiles in the parent pom.
+- `onde-witness` consumes adapter modules as Maven dependencies
+  at *build* time (resolved via the active profile), not at
+  runtime — runtime discovery is via the SPI ServiceLoader.
+
+**Implication for `onde-adapters` status.** Confirmed active v1
+commercial repo (week-6 work alongside Onde Witness), not the
+"post-v1 parking" framing the README still carries. README to be
+updated alongside this decision entry.
+
+## D26 — Prompt 05.02 schema example contradicts OWP_SPECIFICATION.md; the spec wins
+
+**Observation.** Prompt 05.02 ("OWP format and generation") sketches
+a top-level `ProofDocument` envelope with `repeated ChainProof`,
+`repeated ContractProof`, `repeated TagProof`, `repeated
+MigrationProof`, `repeated KeyCompromiseWarning`, an
+`analysis` extension, package `io.onde.owp`, `bytes
+proof_signature = 100`, and an on-disk layout
+`[CBOR_HEADER][PROTOBUF_PAYLOAD][ECDSA_SIGNATURE]` with magic
+`"ONDE"`.
+
+`OWP_SPECIFICATION.md` (v1.0.0, frozen for v1 launch — the prereq
+deliverable from Prompt 05.00) defines a top-level `OndeWitnessProof`
+envelope with **single** `chain_proof`, **single** `contract`, no
+`TagProof`/`MigrationProof`/`KeyCompromiseWarning` messages, package
+`onde.witness.v1` with java_package `io.onde.verify.spec`, `bytes
+proof_signature = 9`, and an on-disk layout
+`[OWP1 magic 4 B][CBOR header][protobuf payload]` where the
+signature lives **inside** the payload as field 9, not as a
+separate frame.
+
+The two are not reconcilable.
+
+**Decision.** Follow `OWP_SPECIFICATION.md`, treat the prompt's
+example proto as illustrative.
+
+Rationale:
+
+1. The prompt's own anti-patterns include "Don't deviate from
+   `OWP_SPECIFICATION.md`."
+2. The prompt's operating-mode rule is "If discrepancy, update spec
+   first." `OWP_SPECIFICATION.md` is the authoritative spec; the
+   example proto is presumably stale prose carried from an earlier
+   draft.
+3. Prompt 05.01 (Merkle) already implements against
+   `OWP_SPECIFICATION.md` §5.2 — re-implementing against
+   `ProofDocument` would split the producer/verifier story across
+   two incompatible envelopes.
+
+**What gets implemented.**
+
+- Part A (proto schema): no change. `onde-verify`'s existing
+  `onde_witness_proof.proto` (the OWP §4 schema) remains canonical.
+- Part B (interfaces): `io.onde.verify.gen.{EventSource,
+  ProofGenerator, ProofGenerationException}` produce
+  `io.onde.verify.spec.OndeWitnessProof`.
+- Part C (Native Mode): `io.onde.store.witness.NativeProofGenerator`
+  emits `OndeWitnessProof`; `io.onde.store.witness.OwpFileWriter`
+  serialises with magic `"OWP1"` + CBOR header + protobuf payload
+  (signature inside field 9, no separate signature frame).
+- Part D (CLI): `onde witness --log/--from/--to/--reason/--output`
+  produces a single `OndeWitnessProof` per file.
+
+**Multi-chain / multi-contract / multi-tag scope.** The prompt's
+hint that one `.owp` could carry "multiple chains, multiple
+contracts, multiple tags, multiple migrations" is preserved as an
+intent statement, not a wire-format requirement. A regulator
+receiving N years of audit material gets N `.owp` files (one per
+range), not a single multi-chain envelope. Concatenated `.owp`
+streams remain a future composition concern; they would carry their
+own framing if introduced and would not change `OndeWitnessProof`.
+
+**Spec gap discovered (recorded for spec follow-up).**
+`OWP_SPECIFICATION.md` §4.3 says `chain_proof.merkle_paths[i-1]`
+"links" `anchors[i]` to the previous anchor's chain via "the proof
+of the leaf attached at that snapshot point", but §7 step 13 is
+silent about which leaf seeds the path reconstruction. For the
+single-segment, full-audit Native Mode case (`anchors = [genesis,
+segment_root]`), no snapshot leaf exists, and the §5.2
+reconstruction is undefined. Native Mode v1 emits
+`merkle_paths = [empty]` and `full_audit = true`; the verifier
+(Prompt 05.03) treats the full-audit base case as "no path
+reconstruction; trust comes from the signature alone". Per-event
+inclusion proofs are out-of-band — callers compose
+`MerkleTree.verifyInclusion` over an event's chain hash, the
+inclusion path retrieved from a separate API, and `subject.to_hash`.
+A future spec amendment should clarify §4.3 / §7 step 13 for the
+full-audit base case.
+
+## D27 — `onde witness` does not pull D20 carry-over into onde-cli
+
+**Observation.** Adding the `onde witness` subcommand to onde-cli
+would, by the most direct path, import `NativeProofGenerator` from
+`io.onde:store-server` (BUSL). onde-cli is Apache 2.0 and already
+carries the D20 boundary breach for `ProducerContext`/`KeyManager`;
+adding another store-side dependency widens the breach.
+
+**Decision.** Wire the subcommand minimally:
+
+- `onde-cli` declares no new BUSL dependency for the witness
+  subcommand. The `WitnessCommand` (picocli @Command in
+  `io.onde.cli.witness`) reads the runtime parameters and shells out
+  to a co-located `io.onde.store.witness.WitnessRunner`-style entry
+  point in onde-store via a thin facade.
+- The thin facade lives inside the existing
+  `io.onde:store-server` dep that onde-cli already pulls via D20
+  (no NEW Apache → BUSL boundary breach is introduced).
+- A future remediation that resolves D20 (extract `ProducerContext`
+  interface to onde-protocol) will also produce a
+  `WitnessFacade` in onde-protocol, at which point the cli depends
+  only on Apache 2.0 modules.
+
+**Net effect for this prompt.** D20's footprint stays the same; no
+new artefact crosses the boundary that wasn't already crossing it.
+
+## D28 — Witness Analysis Extensions placement: inline within signed scope
+
+**Observation.** Prompt 05.04 sketches a top-level
+`WitnessAnalysisExtensions` envelope wrapping
+`CorroborationAnalysis`, `CommitmentTimingAnalysis`, and
+`CausalLinkAssessment`. The current frozen v1 schema
+(`onde-verify/src/main/proto/onde_witness_proof.proto`,
+OWP_SPECIFICATION.md §4) already carries:
+
+- `ChainProof.causal_links` — repeated `CausalLink`, field 5.
+- `ContractProof.commitment_timing_analysis` —
+  `CommitmentTimingAnalysis`, field 8 inside `ContractProof`.
+
+Both already sit *inside* `OndeWitnessProof` fields 1–8 and so are
+already covered by the §5.3 ECDSA signature scope. There is no
+existing `CorroborationAnalysis` message and no top-level
+`WitnessAnalysisExtensions`.
+
+Adding a new top-level field 10 to carry an aggregated
+`WitnessAnalysisExtensions` would either:
+
+- Require expanding the §5.3 signature scope to include field 10
+  (a major-version change per §6.1, since it changes the canonical
+  serialization), or
+- Leave field 10 outside the signed scope, making the analyses
+  forgeable. Spec §T31 frames analyses as advisory ("they enhance
+  interpretability; they do not change cryptographic guarantees"),
+  but a forgeable advisory is still a regression — an attacker could
+  attach a fake corroboration index to a real signed proof and the
+  verifier would surface it.
+
+**Decision.** Keep the inline placement. Add only the missing piece:
+
+1. New protobuf message `CorroborationAnalysis` in
+   `onde_witness_proof.proto`.
+2. New field 6 inside `ChainProof`: `CorroborationAnalysis
+   corroboration = 6`. Field 6 is reserved space (the previous
+   highest used field in `ChainProof` is 5), and is purely
+   additive — minor-version compatible per OWP §6.1.
+3. The "WitnessAnalysisExtensions" the prompt asks for becomes a
+   Java-side **aggregator** (`io.onde.verify.analysis.AnalysisSummary`,
+   record), NOT a wire-format type. It projects:
+   - `corroboration` ← `proof.chain_proof.corroboration`
+   - `commitment_timing` ← `proof.contract.commitment_timing_analysis`
+   - `causal_links` ← `proof.chain_proof.causal_links`
+   into a single Java-side view that the CLI surfaces in `--verbose`
+   text and `--json` output.
+
+**Why this works.**
+
+- All three analyses sit inside fields 1–8 of `OndeWitnessProof` and
+  are therefore covered by the existing signature.
+- No major-version bump required; existing v1 verifiers continue to
+  work against proofs that carry `corroboration`.
+- A future top-level `WitnessAnalysisExtensions` envelope can still
+  be introduced in v2 if a cleaner aggregation point is needed.
+
+**Spec changelog.** Recorded in
+`docs/audits/spec-v2.3-changelog.md` (or v2.4 build) as the field-6
+addition to `ChainProof` plus the new `CorroborationAnalysis`
+message. Field numbers in the canonical `.proto` are immutable per
+OWP §6.3, so this addition is permanent once published.
+
+**Naming clarification.** Per Prompt 05.04's clarification block,
+"Witness" in spec §T31 is the abstract proof-witnessing sense
+(producer attesting events), distinct from the new "Onde Witness"
+service module shipping in week 6. The Java packages reflect this:
+`io.onde.verify.analysis` (interpretation) is module-agnostic,
+while `io.onde.store.witness.analysis` (generation) is Native Mode.
+A future `io.onde.witness.analysis` (External Mode, week 6) MAY add
+its own analyzer set; that decision is post-MVP.
+
+## D29 — WASM verifier: Option A (Rust → wasm-pack), separate repo `onde-verify-wasm`
+
+**Decision.** Implement Prompt 05.05's browser-side verifier as a
+Rust crate compiled via `wasm-pack`, in a new repository
+`~/projects/onde-verify-wasm/`. Apache 2.0 (mirrors `onde-verify`).
+
+**Why Option A over Option B (Java → WASM via TeaVM/CheerpJ).**
+
+- Bundle size budget (< 500 KB compressed). Rust + p256 + sha2 +
+  prost + ciborium produce a release bundle on the order of
+  150–300 KB; TeaVM/CheerpJ bundles for a verifier of this shape
+  start at ~1.5 MB and grow to several MB once Java standard
+  library shims are linked in.
+- Toolchain maturity. Rust → wasm-pack is the production path
+  used by every comparable client-side cryptographic verifier
+  (zk-SNARKs UIs, blockchain wallets). TeaVM is mature but
+  produces JavaScript-flavoured WASM that drags reflection
+  shims; CheerpJ ships an entire JVM emulator.
+- AOT-friendly cryptography. `p256`/`sha2`/`prost`/`ciborium` are
+  all `no_std`-compatible and compile to clean WASM with no
+  reflection or dynamic dispatch.
+
+**Why a separate repo (not a Maven submodule of `onde-verify`).**
+
+- Different toolchain (Cargo, not Maven). Mixing Cargo into a
+  Maven multi-module reactor has no real benefit and complicates
+  CI.
+- Different release cadence anticipated: the Rust crate version
+  tracks `OWP_SPECIFICATION.md`, not the Java SDK release
+  schedule.
+- License is Apache 2.0 — same surface licensing as `onde-verify`,
+  no boundary issue.
+
+**Cross-compatibility.** The Java-side test
+`io.onde.verify.CrossCompatFixtureGenerator` (gated on
+`ONDE_GENERATE_WASM_FIXTURES=1`) writes three fixtures into
+`onde-verify-wasm/tests/fixtures/`:
+
+- `vector_a.owp` — single-leaf full-audit, MUST verify.
+- `vector_b_signature_tampered.owp` — signature byte flipped, MUST
+  fail with attribution `OndeWitnessProof.proof_signature`.
+- `vector_b_payload_tampered.owp` — payload byte flipped without
+  re-framing, MUST fail at `header.h` per OWP §7 step 5.
+
+The Rust integration test `tests/cross_compat.rs` asserts the same
+three outcomes byte-for-byte. Divergence between the two verifiers
+is treated as a spec gap per Prompt 05.05's
+"fix the spec, not the implementation" rule.
+
+**Schema source of truth.** The Rust crate vendors
+`proto/onde_witness_proof.proto` (a copy of
+`onde-verify/src/main/proto/onde_witness_proof.proto`). To prevent
+drift, the build step regenerates Rust types via `prost-build` on
+every `cargo build`; a future CI job will diff the two `.proto`
+files and fail on mismatch.
+
+**Toolchain prerequisites for the human running this.**
+
+- Rust stable + the `wasm32-unknown-unknown` target
+  (`rustup target add wasm32-unknown-unknown`).
+- `wasm-pack` (`cargo install wasm-pack`).
+- No system protoc needed: `protoc-bin-vendored` ships a static
+  binary used only at build time.
+
+**Static-site hosting.** The static deliverable
+(`web/index.html` + `web/main.js` + the `pkg/` output of
+`wasm-pack build --target web`) hosts on GitHub Pages or
+Cloudflare Pages. No backend, no analytics, no tracking — the
+prompt's anti-patterns are enforced by the absence of network
+calls in the JS module (verifiable via the browser network tab).
+
+## D30 — verify-comparison: package not submodule; comparison operates at proof level, not event level
+
+**Two structural decisions.**
+
+### 30a — single-module, package not submodule
+
+`onde-verify/pom.xml` declares `<packaging>jar</packaging>` with no
+`<modules>` block; `onde-verify` is single-module. Per the prompt's
+own fallback ("If onde-verify is single-module, add the comparison
+package directly into the existing structure, no new pom needed."),
+the comparison code lives at
+`io.onde.verify.comparison` inside the existing `onde-verify` jar.
+
+This keeps the dependency surface unchanged: `onde-verify`
+continues to depend only on `onde-protocol` + `protobuf-java` +
+`jackson-cbor` + `bcprov-jdk18on` + `picocli` + `thiserror`-
+free Java, no new modules added to the dep tree, the WASM bundle
+in `onde-verify-wasm` is unaffected (the comparison code is host-
+only and isn't compiled into the WASM crate).
+
+### 30b — comparison granularity matches what `.owp` actually carries
+
+The prompt's example code (Phase 4) takes
+`List<OndeEvent>` arguments to `EquivalenceChecker.indexByPartition`
+and `OrderingChecker.checkOrdering`, implying per-event comparison.
+But the v1 `.owp` schema (`OndeWitnessProof`, OWP §4) does NOT
+carry events — it carries:
+
+- `ProofSubject.event_count` (cardinality)
+- `ProofSubject.{from_hash, to_hash}` (Merkle root endpoints)
+- `ProofSubject.{from_hlc, to_hlc}` (time range)
+- `ChainProof.anchors[]` (Merkle roots, not leaves)
+- `ChainProof.merkle_paths[]` (sibling-only paths, not leaves)
+
+**Two events with the same chain hash are equivalent** is true at
+the schema level (the leaves of the Merkle tree ARE the chain
+hashes), but the leaves are not transported in the v1 .owp.
+Per-event comparison from a `.owp` alone is therefore impossible
+without an out-of-band event archive.
+
+**Decision.** v1 comparison operates at the **proof level**:
+
+- `subject.event_count` source vs target → `SOURCE_HAS_MORE` /
+  `TARGET_HAS_MORE` if differ.
+- `subject.to_hash` source vs target (Merkle root agreement) →
+  `EVENTS_DIFFER` if root differs but counts match.
+- `subject.{from_hlc, to_hlc}` → flagged when they don't align;
+  if both bounds shifted but content otherwise agrees, the report
+  notes ordering / time-window divergence as `ORDERING_VIOLATED`.
+- `OwpVerifier.verify()` runs on each side first; either failure →
+  `INTEGRITY_FAILED` and no further comparison.
+- One "default" partition keyed by `subject.log` for v1 — the v1
+  schema does not carry a per-shard split. Multi-partition stats
+  arrive when (a) a future schema extension carries leaves, or (b)
+  the comparison API takes paired `(.owp, event archive)` inputs.
+
+**The Java-side primitives are kept anyway.**
+`EquivalenceChecker.areEquivalent(OndeEvent, OndeEvent)` and
+`OrderingChecker.checkOrdering(List<OndeEvent>, ...)` operate on
+raw `OndeEvent` lists supplied by the caller (e.g. from an
+in-memory test fixture or an event archive next to a `.owp`). They
+work standalone today and become the comparison core if/when an
+event-carrying envelope variant ships.
+
+**v2 path (post-MVP, not in scope here).** Two future routes:
+
+1. Optional `.owp.events` companion file that carries the leaves
+   inline; the comparison engine reads both and runs full per-event
+   comparison.
+2. New `OndeWitnessEventBundle` proto carrying leaves alongside the
+   anchors; the WASM verifier reads it but treats leaves as advisory
+   per OWP §T31 framing.
+
+Both are recorded as design candidates; v1 ships the proof-level
+comparison only.
+
+## D31 — onde-witness multi-module layout (Option B + output destinations)
+
+Recorded 2026-05-03 during execution of Prompt 06.00 v3 (week 6
+init). Three sub-decisions:
+
+### 31a — four-module layout
+
+`onde-witness` converts from single-module placeholder to a
+multi-module reactor with these submodules:
+
+- `witness-core` — adapter-agnostic; defines the `EventSource` SPI
+  (input), the `ProofWriter` SPI (output), the `ProofPipeline` that
+  ties them together, plus `FilesystemProofWriter` as the default
+  no-dependencies output. Depends on `onde-protocol` + `onde-verify`.
+- `witness-sink-s3` — S3 / S3-compatible output destination; carries
+  the AWS SDK as a dependency; isolated so customers using
+  filesystem output don't pull AWS classes onto the classpath at
+  runtime (they are still on the classpath at *bundle* time, but
+  only the chosen sink is instantiated).
+- `witness-server` — deployable service. Depends on `witness-core`,
+  `witness-sink-s3`, and exactly one input adapter from
+  `onde-adapters`. Adapter selection is build-time via a Maven
+  profile.
+- `witness-cli` — same dependencies as `witness-server`, picocli
+  wrapper for manual invocation.
+
+### 31b — input adapters: build-time fixed; output sinks: runtime-configurable
+
+Two SPIs, two discovery semantics:
+
+- `EventSourceFactory` (input). One per Docker image. Maven profile
+  selects which adapter from `onde-adapters` is bundled. The server
+  uses `ServiceLoader` at startup and **fails fast** if zero or
+  more than one factory is found in the classpath.
+- `ProofWriterFactory` (output). Many per Docker image. The
+  classpath bundles every production-ready output sink
+  (`FilesystemProofWriter` from witness-core, `S3ProofWriter` from
+  witness-sink-s3, future `gcs` / `azure-blob` / `nfs` / `worm`).
+  At runtime the YAML config's `output.type` field selects which
+  factory is instantiated. Same Docker image deploys against any
+  output destination.
+
+This contrasts with the earlier (now-amended) Option-B mental model
+in `SPEC_DECISIONS.md` D25, which conflated the two axes. D31
+clarifies: input flavor = build-time = Docker tag suffix; output
+sink = runtime config = same image.
+
+### 31c — onde-adapters artifactId reconciliation deferred
+
+Prompt 06.00 v3 references `adapters-kafka` as the kafka adapter's
+artifactId; the actual artifact in
+`~/projects/onde-adapters/adapters-kafka-bridge/pom.xml` is
+`adapters-kafka-bridge` (the post-Remediation-2 rename of the
+legacy onde-connect "kafka-bridge" content). The prompt also
+explicitly states "this prompt does NOT modify onde-adapters
+structure".
+
+**Decision.** The witness Maven profile uses the actual existing
+artifactId `adapters-kafka-bridge`. Renaming to `adapters-kafka` is
+a future cleanup that should also re-locate the Java package
+`io.onde.adapters.kafka` (currently inhabited by the legacy
+content). Same goes for `adapters-postgres-cdc` (already shorter,
+no rename needed).
+
+The legacy `onde-adapters/adapters-s3-sink` module is misnamed
+because S3 is an output destination, not an input source. Its
+content overlaps logically with the new `onde-witness/witness-sink-s3`.
+Per the prompt's recommendation, week-6 sub-prompt 06.02b
+(ProofWriter implementations) reviews `adapters-s3-sink` for
+reusable code (S3 client setup, retry logic, multipart upload
+handling), ports the reusable parts into `witness-sink-s3`, and
+removes `adapters-s3-sink`. That removal is a post-week-6 cleanup
+recorded here for the cleanup PR.
+
+### 31d — onde-witness LICENSE.txt still pending (audit N2)
+
+The audit's N2 finding (`onde-witness/LICENSE` carries Apache 2.0
+text while pom declares BUSL 1.1) is unchanged by this prompt. The
+prompt's structure note says "LICENSE.txt in place from
+remediation"; in reality the file is `LICENSE` (Apache 2.0 text)
+and BUSL drafting was deferred per D23. The week-6 init does not
+touch this — it remains the soft gate noted in the post-remediation
+audit before any external publication.
+
+---
+
+# Spec Decisions — Dual Payload Mode (PM.01, spec v2.4)
+
+Recorded 2026-05-07 during autonomous execution of Prompt PM.01
+("Dual Payload Mode (Inline + By-Reference)"). The prompt arrived
+flagged POST-MVP but the user explicitly directed full execution,
+overriding the gate. Decisions captured here document the choices
+made under that direction.
+
+## D32 — Payload mode is a derived property of `schema_hash`, not a new component on `OndeEvent`
+
+**Ambiguity.** PM.01 sketches a literal proto shape:
+
+```
+Event {
+  payload_mode: enum { INLINE, REFERENCE }
+  payload: bytes
+  content_ref: { uri, content_hash, content_size, content_type }
+}
+```
+
+That shape implies adding a `payloadMode` and `contentRef` field to
+the existing `OndeEvent` Java record. `OndeEvent` is constructed at
+16 call sites across `onde-store`, `onde-sdk-java`, and tests in
+each repo; adding components is a binary-compat break that
+ripples through every one of them and through the wire format
+encoded by `OndeEventCodec` (which feeds `HashComputer`'s preimage).
+
+**Decision.** Keep `OndeEvent` unchanged. Mode is a *derived*
+property:
+
+* By-reference events declare a well-known `schema_hash` —
+  `io.onde.protocol.content.ContentRefSchema.SCHEMA_HASH`, computed
+  once from the `content_ref.proto` FileDescriptorProto bytes at
+  version 1.
+* The event's `payload` bytes for a by-reference event are the
+  canonical encoding of `ContentRef` (magic prefix `OCR1` + protobuf
+  body). For inline events, payload bytes are the application bytes
+  exactly as today.
+* `OndeContent.payloadMode(event)` returns `BY_REFERENCE` iff the
+  event's `schema_hash` equals `SCHEMA_HASH`.
+
+**Cryptographic property.** Mode confusion is impossible because
+`schema_hash` is in the canonical preimage; the producer's signature
+covers the preimage, so flipping mode requires the producer's
+private key.
+
+**Reasoning.**
+
+* Zero changes to `OndeEvent`, `OndeEventCodec`, `HashComputer`, or
+  any of the 16 construction call sites. The wire format is
+  unchanged byte-for-byte for inline events.
+* The hybrid achieves the same security guarantees as the literal
+  proto shape (chain binds URI + hash + size + type; producer
+  signs; mode is bound).
+* Forward-compatible: the literal explicit-field shape can still
+  ship as a v3 protocol if a future use case demands it. v2.4 ships
+  the user-visible API (`.contentRef(...)` builder, `verify-content`
+  CLI) without breaking changes.
+
+**How to apply.** Treat `OndeContent.payloadMode` and
+`OndeContent.contentRef` as the canonical accessors. Do not add
+`payloadMode` / `contentRef` fields to `OndeEvent` in future work —
+that decision is locked unless the protocol is bumped to v3.
+
+## D33 — Spec version is v2.4, not v3.1 as the prompt assumed
+
+**Observation.** PM.01 was authored against a "spec v3.0" baseline
+and proposes a v3.1 minor revision. The actual spec in this
+codebase is at v2.3 (`onde_technical_spec_v2.3.docx`).
+
+**Decision.** Treat PM.01 as a v2.3 → v2.4 minor revision. Same
+backward-compatibility, same scope, same artifacts; just the version
+number lines up with reality.
+
+**Reasoning.**
+
+* The prompt's intent is "next minor revision after the current
+  baseline" — that's v2.4 here, not v3.1.
+* Avoids inventing a phantom v3.0 baseline that never existed.
+* The changelog filename matches the existing audit conventions
+  (`spec-v2.1-changelog.md`, `spec-v2.2-changelog.md`,
+  `spec-v2.3-changelog.md`).
+
+## D34 — `s3://` resolver lives in a separate optional module, not in `onde-verify`
+
+**Ambiguity.** PM.01 §3 says "Bundle resolvers for: https://, s3://,
+file://". `onde-verify` is documented as "dependency-minimal,
+WASM-portable" (D29) — pulling AWS SDK in violates that contract.
+
+**Decision.** Bundle `FileContentResolver` and `HttpContentResolver`
+in `onde-verify` (both depend only on the JDK). Define the
+`ContentResolver` SPI in `onde-verify`. Ship the S3 resolver in a
+separate optional module `onde-verify-aws` that registers via
+`META-INF/services`.
+
+**Reasoning.**
+
+* `onde-verify` ships as the WASM precursor (per D29). Its bundle
+  size budget is 500 KB compressed; the AWS SDK alone is several MB
+  and would defeat the budget.
+* The SPI pattern is exactly what the prompt asks for. Customers
+  who need S3 add one Maven dependency; nothing else changes.
+* Symmetric with the future `onde-verify-gcs`,
+  `onde-verify-azureblob` modules — none of them belong in the
+  WASM-portable core.
+
+**Status.** `onde-verify-aws` is NOT created in this prompt — only
+the SPI and the two zero-dep resolvers are bundled. Creating the
+optional module is a follow-up ticket.
+
+## D35 — Witness needs no code change; payload mode is transparent
+
+**Observation.** Onde Witness consumes `RawEvent`s, computes a
+Merkle leaf as `SHA-256(payload)`, and aggregates leaves into an
+`OndeWitnessProof`. The pipeline never decodes payloads — it
+operates on opaque bytes.
+
+**Decision.** No Witness code change. By-reference payloads
+(`OCR1`-prefixed `ContentRef` bytes) hash through Witness identically
+to inline payloads. The chain integrity guarantee covers the
+URI/hash/size/type tuple just as it covers raw application bytes.
+
+**Documentation.** `ProofPipeline` javadoc gains a "Dual payload
+mode" section explaining the transparency property and pointing to
+`onde-verify verify-content` for full content verification.
+
+## D36 — Store API endpoint deferred; service-layer fetcher delivered
+
+**Observation.** PM.01 §6 specifies `GET /events/{id}/content`. The
+Onde Store today exposes its API over gRPC (Netty), not REST.
+Adding a new RPC requires editing
+`onde_node_service.proto`, regenerating gRPC stubs, wiring the
+service impl + client SDK + tests, and shipping a streaming bytes
+response — a multi-day effort.
+
+**Decision.** Deliver the service-layer logic
+(`io.onde.store.content.EventContentFetcher`) in this prompt. The
+fetcher takes an event hash, walks the chain, decodes the
+`ContentRef`, runs `ContentVerifier`, and returns a structured
+`Result`. The transport binding (gRPC `FetchEventContent` RPC and
+the optional REST shim) is documented as follow-up.
+
+**Reasoning.**
+
+* The service layer is the durable contract; transport bindings can
+  evolve independently. Once `EventContentFetcher` is stable, the
+  gRPC RPC is mechanical to add.
+* Splitting "core service logic" from "transport surface" matches
+  how `OndeNodeServiceImpl` already factors its other RPCs.
+* Avoids a hasty .proto change that would commit to wire-format
+  shapes (request/response message structure, streaming chunk size,
+  error envelope) before the surface is exercised by real callers.
+
+**How to apply.** When the gRPC binding lands (separate prompt), it
+calls `EventContentFetcher.fetch(eventHash)` and translates the
+`Result` to the appropriate gRPC status + payload. The fetcher's
+public surface is the contract; the transport is the wrapper.
+
+## D37 — `OndeEvent` doWrite gains a schema-hash override path; ProducerContext gets `writeRefEvent`
+
+**Ambiguity.** Producers normally use a single `schemaHash` set at
+construction time (or via `setActiveSchema` after a schema publish).
+By-reference events MUST use the well-known
+`ContentRefSchema.SCHEMA_HASH` regardless of what application
+schema the producer is otherwise emitting.
+
+**Decision.** Add an internal `doWrite(payload, intendedAfter,
+schemaHashOverride)` overload in `ProducerContext` that lets a
+single write substitute a different `schema_hash`. The public
+write path for by-reference events is `writeRefEvent(ContentRef,
+idempotencyToken, intendedAfter)`, which encodes the ref into
+canonical payload bytes and supplies the override.
+
+**Reasoning.**
+
+* Application chains routinely emit events under one schema. A
+  by-reference event is a special-purpose record-of-fact, not part
+  of the application's domain schema; carrying the application's
+  schema_hash on it would mislead consumers.
+* The override is internal — no public API surface change beyond
+  the new `writeRefEvent` method, so the existing single-schema
+  invariant for `writeEvent(...)` is preserved.
+
+## D38 — Python skeleton ships the dual-mode primitives; full verifier waits for 09.06
+
+**Decision.** Create `onde-verify-python` as a new sibling repo
+holding `onde_verify.content` (the Python mirror of
+`io.onde.protocol.content`). The package contains:
+
+* `OCR1_MAGIC`, `ContentRef`, `PayloadMode`, `encode_content_ref`,
+  `decode_content_ref`, `hash_content_stream`,
+  `payload_mode_for_event`.
+* A placeholder `CONTENT_REF_SCHEMA_HASH` (32 zero bytes) and an
+  `assert_schema_hash_pinned()` guard that refuses to run until the
+  pin is updated to the Java reference value.
+
+The cross-impl corpus generator (`tools/generate_corpus.py`) is a
+documented stub raising `NotImplementedError` — its job is the pin
++ corpus generation, both of which require the broader 09.06
+verifier infrastructure.
+
+**Reasoning.**
+
+* Holding the dual-mode contract in Python now (when fresh)
+  preserves the design across the gap until the full verifier
+  lands.
+* A placeholder SCHEMA_HASH that fails closed is safer than a
+  silently-divergent hardcoded value — when 09.06 lands, the pin
+  step is impossible to forget.
+* The hand-rolled wire-format encoder/decoder in
+  `onde_verify.content.content_ref` mirrors the protobuf3 spec for
+  fields 1..4 only (uri, content_hash, content_size, content_type).
+  Keeping it dependency-free means the Python skeleton stays
+  importable without `protobuf` / `grpcio` until 09.06 introduces
+  generated bindings.
+
+## D39 — POST-MVP gate overridden by user direction
+
+**Observation.** PM.01's status header reads "POST-MVP. Build only
+after first paying customer requests it OR after MVP launch when
+there is bandwidth for non-customer-driven architectural
+improvements. … Do not run this prompt during weeks 7-10."
+
+**Decision.** Run the prompt anyway, per explicit user direction
+during the autonomous run ("ignore the post mvp, do everything
+now"). The decisions in D32–D38 reflect choices made under that
+override.
+
+**Reasoning.**
+
+* User judgment supersedes prompt-embedded gates. The PM.01
+  POST-MVP framing is the prompt author's recommendation; the
+  operator's direction is authoritative.
+* Recording the override here ensures future readers don't conclude
+  the gate was missed by accident.
+
+**Risk noted.** The PM.01 prompt itself observes that adding dual
+mode pre-launch "expands the surface area to validate (more code
+paths, more interop edge cases) [and] risks shipping a feature no
+MVP customer needs". Both risks remain real; this run delivers the
+implementation but does not cancel the validation work.
+
+## D40 — Hybrid scope: full implementation for protocol/verify/SDK; service-layer + docs for store/witness/python
+
+**Observation.** PM.01 estimates 1.5 weeks of focused work. A
+single autonomous run cannot literally produce 1.5 weeks of
+artifacts.
+
+**Decision.** Prioritise as follows, all delivered in this run:
+
+| Component | Status |
+| --- | --- |
+| onde-protocol (proto + Java types + codec + schema + helper) | Full implementation, tested |
+| onde-verify (SPI + file/http resolvers + ContentVerifier + CLI subcommand) | Full implementation, tested |
+| onde-sdk-java (`.contentRef(...)` builder) | Full implementation |
+| onde-store (`writeRefEvent` + `EventContentFetcher` service layer) | Full implementation; transport binding deferred (D36) |
+| onde-witness | Doc-only update; no code change required (D35) |
+| onde-verify-python | Skeleton with primitives; full verifier waits for 09.06 (D38) |
+| Spec changelog v2.4 | Markdown changelog; .docx rewrite deferred per D19 pattern |
+| Customer decision guide | Full markdown playbook |
+| SPEC_DECISIONS.md (this file) | D32–D40 captured |
+
+**What's NOT delivered in this run** (and intentionally so):
+
+* gRPC `FetchEventContent` RPC + client wiring + REST shim (D36).
+* `onde-verify-aws` module with `S3ContentResolver` (D34).
+* `.docx` in-place rewrite of the spec (deferred per the established
+  D19 pattern — markdown changelog is the practical artifact).
+* The 10+ valid + 5+ tampered by-reference corpus (waits for the
+  09.06 cross-impl harness).
+* Customer-facing setup docs for GCS / Azure Blob (waits for the
+  resolvers themselves).
+
+**Reasoning.** The protocol, verifier core, and SDK constitute the
+load-bearing contract. The remaining items are integrations that
+extend the contract; they're follow-ups, not part of the contract
+itself. Delivering the contract end-to-end and tested today
+preserves the design across the gap to whenever the integrations
+land.
+
+
+
+
+
+
+
+
+## D41 — Store public API vs internal classification — RESOLVED
+
+**Date:** 2026-05-08. **Resolves:** D6-FINDING-1 from the modular-alignment audit (the "D6" the
+PO.03 prompt refers to is D6-FINDING-1 from that audit, not D6 of this document).
+
+The 77 top-level public types in `io.onde.store.*` are classified into 36 PUBLIC API and 44
+INTERNAL types. PUBLIC types remain at `io.onde.store.X`; INTERNAL types moved to
+`io.onde.store.internal.X`.
+
+Three small refactors — authorised at Gate 1.5 of PO.03 — accompany the move so that no PUBLIC
+type's signature leaks an INTERNAL type:
+
+- `io.onde.store.segment.SegmentDirectory` (new public interface; narrows
+  `ProducerContext.segments()` return type away from the internal `SegmentManager`).
+- `io.onde.store.replication.MultiBackupStatus` (new public interface; narrows
+  `OndeNodeServer.multiBackup()` return type away from the internal
+  `MultiBackupReplicationManager`).
+- `io.onde.store.codec.OndeEventProtoCodec` (new public utility; extracts the wire-encoding
+  methods from `OndeNodeServiceImpl` so that `ReplicationStreamClient`, which is PUBLIC, no
+  longer imports an internal class).
+
+Test counts unchanged across `onde-store` (270/270), `onde-cli` (21/21), and `onde-sdk-java-pro`
+(27/27).
+
+License boundary verified clean: `onde-sdk-java-core` (Apache 2.0) imports nothing from
+`io.onde.store.*` (Signal A re-checked post-move).
+
+**Reference:** `onde-store/docs/api-classification-FINAL.md` for the complete table of types
+per package, the four-signal audit method, and the rationale per type.

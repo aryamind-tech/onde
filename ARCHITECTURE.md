@@ -53,7 +53,7 @@ server code along.
 For the file-level inventory of what moved where, see
 [`~/projects/INVENTORY.md`](../INVENTORY.md). For the autonomous-run
 decisions made during the split, see
-[`~/projects/SPEC_DECISIONS.md`](../SPEC_DECISIONS.md).
+[`docs/SPEC_DECISIONS.md`](docs/SPEC_DECISIONS.md).
 
 ## Dependencies between Onde Store and the verifier modules
 
