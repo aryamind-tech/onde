@@ -1618,10 +1618,11 @@ producer signature, start new segment with parent_segment_root reference."
 * `SegmentMerkleTree` integration (rotation events are themselves leaves
   of the next segment's tree? or marker-only?)
 
-This is a real new wire-format field. Adding it to `onde-protocol`
-(Apache 2.0, on Maven Central) is a minor-version bump for that module.
-Confirm the proto field layout and the rotation event's interaction with
-the chain hash before implementing.
+This is a real new wire-format field. Confirm the proto field layout
+and the rotation event's interaction with the chain hash before
+implementing. **Pre-launch addition; no version bump per the
+"all modules stay at 0.1.0-SNAPSHOT until first publication" rule
+locked at Q4 resolution below.**
 
 ---
 
@@ -1672,13 +1673,17 @@ isn't surprised when Phase 2+ takes multiple turns rather than one.
   Merkle checkpointing deferred as a follow-up gated on real customer
   workload.
 * **Q4** — `segment_rotation` proto in scope. New `SegmentRotation`
-  message in `onde-protocol/src/main/proto/lifecycle_events.proto` with
+  message in `onde-protocol/src/main/proto/lifecycle_event.proto` with
   fields `segment_index`, `segment_root`, `parent_segment_root`,
   `rotation_hlc`, `leaf_count`, `trigger`. New `RotationTrigger` enum:
   `TIME_BASED` / `SIZE_BASED` / `MANUAL` / `PRODUCER_STOP`. The event is
-  itself a chain entry with its own preimage + signature. Adding the proto
-  bumps `onde-protocol` from `0.1.0-SNAPSHOT` to `0.2.0-SNAPSHOT`
-  (minor-version bump; backward-compatible additive change per OWP §6.4
-  unknown-field handling).
+  itself a chain entry with its own preimage + signature.
+
+  **No version bump.** Per spec author correction 2026-05-08, all modules
+  stay at `0.1.0-SNAPSHOT` until the first Maven Central publication via
+  prompt 07.01 (gated on 09.07 alignment audit). Pre-launch schema/API
+  additions accumulate in the working tree without version increments;
+  semver applies from the published `0.1.0` onward. Rule applies to the
+  rest of 09.06.5 and all subsequent prompts before launch.
 
 Phases 2–11 are now unblocked. Implementation starts in Phase 2.
