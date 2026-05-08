@@ -1417,3 +1417,268 @@ gated on 09.07 (alignment audit) per the prompt's hard rule.
 `docs/spec-v2.3-to-v3.0-changelog.md` for the structural changes;
 `docs/spec-v3.0-drift-report.md` for the audit + Phase 5 verification;
 `docs/spec-v3.0-outline.md` for the outline + Phase 2 investigations + golden vectors.
+
+
+## D43 — Multi-segment Merkle implementation (in progress, prompt 09.06.5)
+
+**Date:** 2026-05-08. **Status:** decisions logged; implementation deferred pending
+clarification of D43.2 wire-format semantics (see "Open questions" below).
+
+Five sub-decisions lock the architecture for the multi-segment Merkle feature
+that resolves F-2 and F-5 from `onde-verify-python/findings.md`. Implementation
+follows in subsequent commits per prompt 09.06.5 phases 2–11.
+
+### D43.1 — Segment rotation trigger
+
+**Decision.** Time-based daily rotation at configurable UTC hour (default
+`00:00 UTC`). Size-based rotation as a secondary trigger (default 128 MiB
+segment max, configurable). Whichever fires first rotates.
+
+**Rationale.** Time-based primary keeps audit boundaries aligned with calendar
+days, which is what regulated customers' audit processes assume. Size-based
+secondary prevents unbounded segments during traffic spikes.
+
+### D43.2 — Leaf source for non-empty merkle_paths (REVISED 2026-05-08, R3 lock)
+
+**Decision.** When `merkle_paths[i-1]` is non-empty, it carries a
+within-segment Merkle inclusion proof for a specific event hash inside
+segment `i-1`. The leaf hash is the event hash being verified (provided by
+the caller of the verifier — typically the event referenced in
+`subject.from_hash` or `subject.to_hash`). The sibling path reconstructs
+to `anchors[i-1]`, which equals `segment_root[i-1]`.
+
+`anchors[i]` for `i ≥ 1` remains `segment_root[i]` — unchanged from
+single-segment behaviour. D43.5 compatibility holds: every existing valid
+fixture continues to verify.
+
+* **Single-segment full-audit case:** `merkle_paths = [empty]`; verifier
+  SKIPs reconstruction and trusts the proof signature. This matches existing
+  OWP §8.1 Vector A canonical encoding.
+* **Multi-segment case:** `merkle_paths[i-1]` is non-empty when the verifier
+  needs to confirm a specific event was included in segment `i-1`'s tree.
+  The path is encoded per OWP §5.2 (33-byte steps). Empty paths remain
+  valid for segments where no specific-event proof is needed.
+
+**Rationale.** Preserves the existing anchor encoding. Reuses OWP §5.2
+sibling-path format verbatim. Single-segment fixtures continue to verify
+byte-for-byte. The non-empty-path branch becomes a real proof of inclusion
+rather than a meta-tree construction. The original D43.2 wording was wrong
+(it implied `anchors[i] = sortedHash(segment_root[i-1], segment_root[i])`
+which would have broken every existing fixture); the R3 wording above is
+the locked intent (per spec author 2026-05-08, finding F-6 RESOLVED).
+
+### D43.3 — Sibling-path encoding
+
+**Decision.** Reuse OWP §5.2 encoding verbatim. Each step is 33 bytes:
+32-byte sibling hash + 1-byte position flag (`0x00` = LEFT, `0x01` = RIGHT).
+Path is the concatenation of steps. Empty path remains the canonical
+encoding for single-segment full-audit proofs.
+
+**Rationale.** No new encoding format; reuse what verifiers already implement
+for single-event Merkle paths.
+
+### D43.4 — Producer-restart behaviour mid-segment
+
+**Decision.** Producer restart mid-segment resumes the active segment from
+disk. The producer re-reads the segment's not-yet-rotated state from
+Chronicle Queue, recomputes the in-progress Merkle tree from the existing
+leaves, and continues appending. No segment metadata is lost; no chain
+hash recomputation is needed.
+
+**Rationale.** Chronicle Queue is already the durability substrate. Merkle
+tree construction is deterministic from the leaves, so recovery is
+reconstruction not state restoration.
+
+### D43.5 — Wire-format compatibility commitment
+
+**Decision.** v0.1.0 ships with multi-segment Merkle as the canonical
+multi-segment encoding. Single-segment proofs continue to emit
+`merkle_paths = [empty]` per OWP §8.1 Vector A. The wire format change is
+forward-compatible: existing single-segment fixtures continue to verify;
+multi-segment fixtures use the non-empty-path branch.
+
+**Rationale.** Clean v1 contract. Future versions may add additional path
+encodings under major version increments; v1 locks the simple
+two-segment-pair encoding.
+
+---
+
+### Open questions surfaced during Phase 1 (must resolve before Phase 2)
+
+The decisions above are recorded as the prompt's author wrote them. Phase 1's
+research surfaced four substantive gaps that need clarification before any
+implementation lands. **All four are blocking**: code changes premised on the
+wrong interpretation would either break v0.1.0 wire-format compatibility
+(D43.2 ambiguity) or create design debt (D43.4 unbounded replay).
+
+#### Q1 — D43.2 anchor semantics conflict with current single-segment encoding
+
+D43.2 says the path "produce[s] the chain anchor that anchors[i] records" by
+"hashing segment_root[i-1] with segment_root[i] in canonical
+Ethereum-convention order." Read literally:
+
+```
+anchors[i] == SHA-256(canonical(segment_root[i-1], segment_root[i]))
+```
+
+But the current single-segment full-audit encoding (live in
+`NativeProofGenerator.java:165` and `ProofPipeline.java:236`) emits:
+
+```
+anchors = [GENESIS_ZEROS, segment_merkle_root]
+```
+
+i.e., `anchors[1] == segment_merkle_root` directly, NOT
+`SHA-256(canonical(GENESIS_ZEROS, segment_merkle_root))`. Under D43.2's
+literal reading, the existing single-segment encoding is wrong; every
+existing valid fixture (including the 6 in `tests/corpus/valid/`) would
+stop verifying.
+
+D43.5 separately commits "existing single-segment fixtures continue to
+verify" — so D43.2 and D43.5 contradict each other under the literal
+reading.
+
+Two candidate disambiguations the spec author may have meant:
+
+* **(R1) Two encodings switched on path emptiness.** `anchors[i] =
+  segment_root[i-1]` when paths are empty (legacy single-segment); `anchors[i]
+  = sortedHash(segment_root[i-1], segment_root[i])` when paths are non-empty.
+  Verifiers select interpretation by whether `merkle_paths[i-1]` is empty.
+  Achieves D43.5 compatibility, but defines two distinct anchor semantics
+  in v1.
+* **(R2) Standard binary Merkle over segment roots.** `anchors[0]` = genesis
+  sentinel; `anchors[i]` for i≥1 is the root of a Merkle tree whose leaves
+  are `[segment_root[0], segment_root[1], …, segment_root[i-1]]`. The path
+  reconstructs each anchor from its predecessor segment root using
+  intermediate node siblings. Cleaner; scales to N segments with O(log N)
+  paths instead of O(1) per pair. Conflicts with D43.2's "single 33-byte
+  step per anchor pair" framing.
+* **(R3) Anchors stay = segment roots; paths are within-segment inclusion
+  proofs.** `anchors[i] = segment_root[i-1]` (matches existing code);
+  `merkle_paths[i-1]` is a within-segment-tree path that demonstrates some
+  specific event's inclusion under that segment. The "leaf source" is the
+  event hash, not the prior segment's root. Compatible with current
+  encoding; matches OWP §4.3 wording about "the leaf attached at that
+  snapshot point" being some event hash.
+
+I cannot guess between (R1), (R2), (R3) without spec author clarification.
+Phase 2 implementation cannot start until this is resolved.
+
+#### Q2 — D43.1 introduces config-schema additions to public API
+
+Time-based + size-based rotation requires new config fields:
+
+* `OndeNodeServerConfig` (PUBLIC API per D41) — needs `rotationUtcHour` and
+  `segmentMaxBytes` (or similar) added.
+* `WitnessServerConfig` (per `onde-witness/docs/configuration.md`) — same.
+
+Per S17 in `STRATEGY_DECISIONS.md`, public API additions in pre-1.0 are
+allowed but flagged in release notes. Adding new optional fields to
+records / Jackson config is backward-compatible at the wire level (existing
+configs without the fields fall through to defaults).
+
+**Question:** confirm the field names (`rotationUtcHour`,
+`segmentMaxBytes`?) or pick alternatives. Default values: 0 (midnight UTC)
+and 128 × 1024 × 1024 = 134217728 bytes per the prompt; confirm.
+
+#### Q3 — D43.4 producer-restart performance not bounded
+
+D43.4 says recovery "re-reads the segment's not-yet-rotated state from
+Chronicle Queue, recomputes the in-progress Merkle tree from the existing
+leaves." For a segment near the 128 MiB cap, that's potentially hundreds
+of thousands of events. O(N) replay on every restart.
+
+The straightforward implementation works correctness-wise but produces
+slow startup for large active segments. Options:
+
+* **(O1) Accept O(N) replay.** Document expected startup latency.
+  Customers with large active segments tolerate one-time replay cost.
+* **(O2) Periodic Merkle checkpoint.** Persist the in-progress Merkle
+  tree state every N events to a sidecar file; on restart, load checkpoint
+  + replay tail. Adds a sidecar file per segment.
+* **(O3) Out of scope; ship O1.** Defer checkpointing to a follow-up if
+  customer feedback shows replay latency is problematic.
+
+The prompt says "Don't expand scope mid-prompt" — so the natural read is
+**O3**. But D43.4 should record this explicitly so a future reader knows
+the trade-off was made consciously.
+
+#### Q4 — Lifecycle proto for `segment_rotation` event not yet defined
+
+Phase 2 of the prompt says: "On rotation: seal current segment's Merkle
+root, emit a `segment_rotation` lifecycle event with the root and the
+producer signature, start new segment with parent_segment_root reference."
+
+`segment_rotation` is not a defined event type in
+`onde-protocol/src/main/proto/`. Adding it requires:
+
+* New proto message + canonical schema_hash (32 bytes)
+* New event-type entry in `SchemaRegistry` for fixtures that include
+  rotation events
+* `SegmentMerkleTree` integration (rotation events are themselves leaves
+  of the next segment's tree? or marker-only?)
+
+This is a real new wire-format field. Adding it to `onde-protocol`
+(Apache 2.0, on Maven Central) is a minor-version bump for that module.
+Confirm the proto field layout and the rotation event's interaction with
+the chain hash before implementing.
+
+---
+
+### Implementation gating
+
+Phases 2–11 of prompt 09.06.5 cannot start until Q1 (the anchor-semantics
+ambiguity) is resolved by spec-author clarification. Q2–Q4 are answerable
+inline as the user reviews this entry; Q1 is blocking because it changes
+which code paths I'd write entirely.
+
+Once Q1–Q4 are resolved, the remaining phase ordering is:
+
+1. **Phase 2** — `SegmentRotationManager` + extend existing `SegmentMerkleTree`
+   with `currentRoot()` integration into the segment-append path. (Note: the
+   existing `SegmentMerkleTree` already has a `currentRoot()` method per
+   `onde-store/store-server/src/main/java/io/onde/store/internal/merkle/
+   SegmentMerkleTree.java:101` — Phase 2 extends, doesn't create new.)
+2. **Phase 3** — Replace the three `ByteString.EMPTY` hardcodes:
+   `NativeProofGenerator.java:165`, `ProofPipeline.java:236`,
+   `OwpFixture.java:90`.
+3. **Phase 4** — Java verifier non-empty-path branch in `OwpVerifier`.
+4. **Phase 5** — Python verifier non-empty-path branch in
+   `onde_verify/verify/orchestrator.py` (mirror Java logic).
+5. **Phase 6** — Multi-segment fixture generation.
+6. **Phase 7** — Cross-impl harness re-run on expanded corpus.
+7. **Phase 8** — OWP_SPEC v1.0.2 patch.
+8. **Phase 9** — v3.0 → v3.0.1 spec patch.
+9. **Phase 10** — F-2 / F-5 marked RESOLVED.
+10. **Phase 11** — Single feat(merkle) commit, push to all remotes, tag local only.
+
+Estimated effort once Q1–Q4 are answered: 8–16 hours of careful Java +
+Python work plus tests. Honest acknowledgement up-front so the spec author
+isn't surprised when Phase 2+ takes multiple turns rather than one.
+
+### Q1–Q4 RESOLVED 2026-05-08 (spec author direction)
+
+* **Q1** — R3 selected. D43.2 rewritten above; F-6 RESOLVED in
+  `onde-verify-python/findings.md`.
+* **Q2** — Config field names + defaults locked: `segmentRotationUtcHour`
+  (int, default 0; valid 0..23 — fail loudly on out-of-range) and
+  `segmentMaxBytes` (long, default 134217728 — must be > 1 MiB; fail on
+  smaller). YAML keys: `segment.rotation_utc_hour` and `segment.max_bytes`.
+  Both `OndeNodeServerConfig` (onde-store) and `WitnessServerConfig`
+  (onde-witness) carry the fields with identical semantics.
+* **Q3** — O(N) replay accepted for v0.1.0. Trade-off documented in F-7.
+  D43.4 rationale extended: 128 MiB segments × 1 KiB events = ~131K hash
+  operations worst case, <100ms on commodity hardware. Periodic in-segment
+  Merkle checkpointing deferred as a follow-up gated on real customer
+  workload.
+* **Q4** — `segment_rotation` proto in scope. New `SegmentRotation`
+  message in `onde-protocol/src/main/proto/lifecycle_events.proto` with
+  fields `segment_index`, `segment_root`, `parent_segment_root`,
+  `rotation_hlc`, `leaf_count`, `trigger`. New `RotationTrigger` enum:
+  `TIME_BASED` / `SIZE_BASED` / `MANUAL` / `PRODUCER_STOP`. The event is
+  itself a chain entry with its own preimage + signature. Adding the proto
+  bumps `onde-protocol` from `0.1.0-SNAPSHOT` to `0.2.0-SNAPSHOT`
+  (minor-version bump; backward-compatible additive change per OWP §6.4
+  unknown-field handling).
+
+Phases 2–11 are now unblocked. Implementation starts in Phase 2.
