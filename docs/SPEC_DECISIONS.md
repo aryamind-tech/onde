@@ -1838,6 +1838,189 @@ The `Ordering` enum is added to `onde-sdk-java-core` alongside the
 
 ---
 
+## D45 — Query index (prompt 09.09, added 2026-05-09)
+
+D45 collects the architectural decisions for the v0.1.0 embedded query
+index in Onde Store (v2.3 §T9). Closes the v0.1.0 §13.7 "Event query
+index" deferral. Spans `onde-protocol` (Apache 2.0, the `IndexEntry`
+event schema), `onde-store/store-server` (proprietary, three RocksDB
+column families + index-as-chain orchestration + public Query API), and
+`onde-cli` (proprietary, `onde query` subcommand).
+
+#### D45.1 — Three column families (cites v2.3 §T9.2)
+
+**Decision.** v0.1.0 ships three RocksDB column families backing the
+embedded index:
+
+| CF              | Key                                          | Value                |
+|-----------------|----------------------------------------------|----------------------|
+| `cf_type_time`  | `event_type ‖ hlc ‖ producer_seq`            | `event_hash` (32 B)  |
+| `cf_seq`        | `producer_seq`                               | `event_hash` (32 B)  |
+| `cf_schema`     | `schema_hash ‖ hlc`                          | `event_hash` (32 B)  |
+
+**Key encoding details.**
+* `event_type` is variable-length UTF-8; prefix with 2-byte big-endian length.
+* `hlc` is 8 bytes big-endian signed int64 (matches §3.3 wire format).
+* `producer_seq` is 8 bytes big-endian unsigned int64.
+* `schema_hash` is 32 raw bytes.
+
+Concatenation order matters — the encoded keys are scanned via RocksDB
+prefix-iteration for range queries. `cf_type_time` keys sort first by
+`event_type` (group all events of one type together), then by `hlc`
+(time-ordered within each type), then by `producer_seq` (deterministic
+tiebreaker for events sharing an HLC).
+
+**Rationale.** Three column families covers the core auditor questions
+("show me all `payment.processed` events in the last hour", "give me
+events 100..200 from this producer", "all events with this schema
+between two timestamps") without committing to a generic query planner.
+Each CF is purpose-built for one access pattern.
+
+#### D45.2 — Index-as-chain (cites v2.3 §T9.3)
+
+**Decision.** Index entries are NOT a separate database. Each index
+entry is written as an `index.entry` event in a reserved
+`index/{producer_id}` chain. Producers maintain TWO chains:
+
+1. **Primary chain** — events the producer emits (the existing
+   `{producer_id}` chain).
+2. **Index chain** — `index.entry` events, one per primary-chain event
+   (the new `index/{producer_id}` chain).
+
+Both chains use standard chain construction (parent_hash linkage,
+ECDSA P-256 signatures, §3.3 canonical preimage). Modifying any index
+entry breaks the index chain hash chain. Index chains are NOT exported
+in `.owp` proofs by default — auditors that need the index chain can
+request it explicitly.
+
+**Rationale.** Treating the index as a chain of events (rather than a
+side-table) means: (a) the index inherits the protocol's tamper-
+detection for free; (b) restart recovery from a missing/corrupted
+RocksDB index is mechanical chain replay (D45.5); (c) cross-impl
+verifiers that walk lifecycle chains naturally see index entries as
+ordinary chain events.
+
+#### D45.3 — `IndexEntry` schema (cites v2.3 §T9.3)
+
+**Decision.** New lifecycle event type added to
+`onde-protocol/src/main/proto/lifecycle_event.proto`:
+
+```proto
+message IndexEntry {
+  bytes  primary_event_hash = 1;
+  string event_type         = 2;
+  int64  hlc                = 3;
+  uint64 producer_seq       = 4;
+  bytes  schema_hash        = 5;
+}
+```
+
+Added to the `LifecycleEvent` oneof at the next free field number. The
+schema_hash is computed via `SHA-256(canonical proto bytes of the
+IndexEntry DescriptorProto)` and registered in
+`io.onde.protocol.lifecycle.LifecycleSchemaHashes` alongside
+`SEGMENT_ROTATION` (D43) and `AGGREGATION_PARTIAL` (D44.5). Index
+entries are signed by the same producer's private key as the primary
+chain — same EventSigner instance, separate `producer_id` namespace
+(`index/{producer_id}`).
+
+#### D45.4 — `QueryBuilder` API (extensible)
+
+**Decision.** Three query primitives ship at v0.1.0:
+
+```java
+// By event type and time range
+List<byte[]> hashes = onde.query(log)
+    .eventType("payment.processed")
+    .fromHlc(t1)
+    .toHlc(t2)
+    .execute();
+
+// By producer sequence range
+List<byte[]> hashes = onde.query(log)
+    .fromSeq(s1)
+    .toSeq(s2)
+    .execute();
+
+// By schema hash and time range
+List<byte[]> hashes = onde.query(log)
+    .schemaHash(sh)
+    .fromHlc(t1)
+    .toHlc(t2)
+    .execute();
+```
+
+Returns event hashes only. Caller fetches full events via existing
+chain-read APIs.
+
+**Extensibility.** `QueryBuilder` is documented as EXTENSIBLE. Future
+v0.2.0+ primitives (producer key fingerprint, correlation id,
+payload-hash if exposed, etc.) add new builder methods (e.g.
+`.producerKeyFingerprint(...)`) without breaking the v0.1.0 surface.
+The extension pattern is **additive new builder method + new column
+family**, not API breakage.
+
+**Rationale.** Three fixed primitives lock the v0.1.0 API; documented
+extensibility ensures future work is additive. The three column
+families today don't support arbitrary new query dimensions — new
+filter methods imply new column families. Customers asking for new
+dimensions get them as v0.2.0+ extensions.
+
+#### D45.5 — Index reconstruction on restart
+
+**Decision.** If `cf_type_time` / `cf_seq` / `cf_schema` are missing
+or corrupted on node startup, rebuild from chain replay. The index
+chain's `index.entry` events contain all fields needed to reconstruct
+RocksDB entries deterministically — no external state.
+
+**Trigger.** Node startup detects either:
+* No CF found at the expected path (cold start or operator deleted CF).
+* CF version mismatch / metadata corruption.
+
+**Mechanism.** Stream the producer's index chain from genesis;
+for each `IndexEntry` event, compute the three RocksDB keys per D45.1
+and `put` the primary event hash. Idempotent — re-running rebuild
+overwrites with byte-identical bytes.
+
+#### D45.6 — Synchronous index writes (LOCKED)
+
+**Decision.** Index entries are written synchronously with primary
+chain events. On every `ProducerContext.append(primaryEvent)`:
+
+1. Compute primary chain hash + signature.
+2. Persist primary event (Chronicle Queue + segment Merkle).
+3. Build `IndexEntry` from primary event fields.
+4. Compute index chain hash + signature.
+5. Persist index event.
+6. Update RocksDB `cf_type_time` / `cf_seq` / `cf_schema`.
+
+Steps 1–2 and 4–6 are atomic per primary-event-append. If 4–6 fails
+after 1–2 succeeds, restart's index rebuild (D45.5) detects the
+missing index entry and rewrites it.
+
+**Rationale.** Locked decision (Othman 2026-05-09). Async writes
+would gain throughput at the cost of fresh-query staleness; sync
+is the correct trade-off for v0.1.0 customer pilot scale. Customers
+with throughput-bound workloads can revisit in v0.2.0+ behind a
+config flag.
+
+#### D45.7 — Public vs internal classification (per D41)
+
+**Decision.**
+
+* PUBLIC API:
+  * `io.onde.store.query.QueryBuilder` (fluent builder)
+  * `io.onde.store.query.QueryResult` (immutable result type)
+* INTERNAL:
+  * `io.onde.store.internal.index.IndexManager`
+  * `io.onde.store.internal.index.IndexChain`
+  * `io.onde.store.internal.index.RocksDbIndex`
+
+`onde-store/docs/api-classification-FINAL.md` updated alongside this
+prompt.
+
+---
+
 ### Open questions surfaced during Phase 1 (must resolve before Phase 2)
 
 The decisions above are recorded as the prompt's author wrote them. Phase 1's
