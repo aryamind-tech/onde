@@ -2482,3 +2482,189 @@ The existing `NodeIdentity` class (event signing) stays in
 `io.onde.store.internal.crypto` and is reused as the underlying
 keypair for `NodeCertManager`. No PUBLIC API leak: the X.509
 machinery operates on `NodeIdentity` via its public-key accessor only.
+
+## D47 — Annotation runtime (prompt 09.11, added 2026-05-08)
+
+D47 collects the architectural decisions for the v0.1.0 annotation runtime
+that interprets `@OndeProducer` and `@OndeConsumer` (the
+`@OndeAggregationProducer` runtime shipped in 09.08 / D44.6). Resolves the
+v3.0 §6.2 M1 contradiction ("annotations are declarative markers" prose
+predates the runtime). Spans `onde-sdk-java-core` (Apache 2.0, persistence
+interfaces — see cycle-break deviation in D47.3), `onde-sdk-java-pro`
+(proprietary, runtime processor + embedded impls), `onde-store`
+(proprietary, Store-backed impls), and `onde-sdk-java-pro-spring-boot-starter`
+(proprietary, Spring integration — separate Maven module).
+
+Substrate is v2.3 §T22 + §T11/§T12. Two architectural calls land in this
+prompt over the original draft:
+
+1. **Cycle-break for persistence interfaces** (D47.3). Mirrors 09.08's D44.4
+   deviation: onde-store hosts Store-backed implementations and depends on
+   onde-sdk-java-core; onde-sdk-java-pro depends on onde-store. Persistence
+   interfaces therefore land in onde-sdk-java-core (Apache 2.0), not pro.
+2. **Embedded impls use RocksDB** (D47.3 follow-up). Consistent with 09.08's
+   `EmbeddedDeduplicationIndex` deviation away from MapDB. RocksDB is
+   already a transitive dep; no new dependencies.
+
+#### D47.1 — `@OndeProducer` runtime contract
+
+**Decision.** A new `ProducerInvoker` class in
+`io.onde.sdk.pro.runtime` (INTERNAL) is responsible for invoking
+`@OndeProducer`-annotated methods. On invocation it:
+
+1. Reads the producer's current chain head from a `ChainHeadStore` (D47.3).
+2. Constructs the canonical preimage per §3.3 with the developer's payload
+   bytes.
+3. Computes the hash, signs the preimage with the producer's
+   `EventSigner`, and persists the new event via the configured backend
+   (Onde Store via gRPC, or local Chronicle Queue for embedded).
+4. CAS-swaps the head from the previous hash to the new hash through
+   `ChainHeadStore`.
+
+`ProducerInvoker` is **distinct from** `AggregationProducerProcessor`
+(09.08). The aggregation processor handles join semantics + idempotency
+tokens + AggregationPartial events. `ProducerInvoker` handles plain
+`@OndeProducer` invocations — single event per call, no joins, no
+idempotency token derivation. Naming collision avoided per Phase 0
+reconnaissance findings.
+
+**Rationale.** Single-purpose runtimes are easier to reason about than a
+unified one with mode flags. The two invokers share `ChainHeadStore` for
+head management but have different invocation lifecycles.
+
+#### D47.2 — `@OndeConsumer` runtime contract — extend, do not duplicate
+
+**Decision.** The existing `ConsumerDispatcher` shipped in 09.08 (commit
+`3aedf57` per Phase 0 reconnaissance) is the runtime for
+`@OndeConsumer`-annotated methods. v0.1.0 EXTENDS it rather than creating
+a parallel class:
+
+1. Wire `ConsumerCheckpointer` (D47.3) so consumer position survives
+   restart.
+2. Verify all three `Ordering` modes route correctly (CHAIN, CAUSAL,
+   AGGREGATION — the latter two flow through `ReorderBuffer` per D44.2).
+3. On uncaught exception in the developer's method, emit a
+   `consumer.error` lifecycle event referencing the failing event hash
+   and exception message (per Phase 7 lifecycle additions).
+
+**Rationale.** Phase 0 reconnaissance confirmed `ConsumerDispatcher`
+already exists from 09.08. Creating a new dispatcher would duplicate the
+fan-out + reorder-buffer wiring already in place; extending preserves the
+single-source-of-truth invariant.
+
+#### D47.3 — `ChainHeadStore` + `ConsumerCheckpointer` interfaces in core
+
+**Decision.** Two new persistence interfaces ship in
+`onde-sdk-java-core` (Apache 2.0), under
+`io.onde.sdk.persistence`:
+
+```java
+public interface ChainHeadStore {
+    Optional<ChainHead> getHead(String producerId, int shardId);
+    boolean compareAndSwap(String producerId, int shardId,
+                           ChainHead expected, ChainHead next);
+}
+
+public interface ConsumerCheckpointer {
+    Optional<ChainHead> getCheckpoint(String consumerId, String producerId);
+    void recordCheckpoint(String consumerId, String producerId, ChainHead position);
+}
+
+public record ChainHead(EventHash hash, long producerSeq, long hlc) { ... }
+```
+
+Two implementations of each:
+
+* **`StoreBackedChainHeadStore`** in
+  `onde-store/.../internal/persistence/`. ADAPTS the existing
+  `CasStore.getHead` / `compareAndSwap` API discovered in Phase 0
+  reconnaissance (CF `cf_heads`) — does NOT introduce a parallel column
+  family. The interface returns `Optional<ChainHead>` carrying both the
+  hash and the producer-seq + HLC; the wrapper retrieves these from the
+  segment store when needed.
+* **`StoreBackedConsumerCheckpointer`** uses a NEW column family
+  `cf_consumer_state` keyed by `consumerId/producerId`. No prior consumer
+  checkpoint state exists per Phase 0.
+
+* **`EmbeddedChainHeadStore`** in
+  `onde-sdk-java-pro/.../internal/persistence/`. RocksDB-backed (NOT
+  MapDB), consistent with 09.08's `EmbeddedDeduplicationIndex`. Uses one
+  RocksDB DB per producer with two CFs (`cf_head`, `cf_seq`).
+* **`EmbeddedConsumerCheckpointer`** — same RocksDB DB, new CF
+  `cf_consumer_checkpoints`.
+
+**Cycle-break rationale.** Mirrors 09.08 D44.4. The dependency order is:
+
+```
+onde-protocol  ←  onde-sdk-java-core  ←  onde-store  ←  onde-sdk-java-pro
+```
+
+Store-backed impls live in onde-store and need to implement the
+interfaces. onde-store cannot depend on onde-sdk-java-pro (that would
+reverse the arrow). Therefore the interfaces must live in
+onde-sdk-java-core or onde-protocol. They land in core (Apache 2.0) per
+the 09.08 precedent — same license, same module, same architectural
+shape as `DeduplicationIndex`.
+
+**Deviation from prompt's stated location.** The prompt initially placed
+the interfaces in `onde-sdk-java-pro`. Phase 0 reconnaissance of the
+existing 09.08 cycle-break (D44.4) confirms this would create the
+identical circular dependency. Cycle-break is necessary.
+
+#### D47.4 — Spring Boot starter as a separate Maven module
+
+**Decision.** Spring Boot integration ships as a new Maven module
+`onde-sdk-java-pro-spring-boot-starter` under the existing
+`onde-sdk-java-pro` repo. The starter:
+
+1. Auto-configures an `OndeRuntime` bean wiring the configured backend.
+2. Scans the application context for `@OndeProducer` / `@OndeConsumer` /
+   `@OndeAggregationProducer` annotations and registers each method with
+   `OndeRuntime`.
+3. Exposes Spring Boot Actuator metrics via Micrometer.
+
+The starter is OPTIONAL — applications not using Spring Boot wire
+`OndeRuntime` directly via the proprietary core API.
+
+**Rationale.** Spring Boot is the dominant deployment framework for
+v0.1.0 customer prospects. Shipping the starter as a separate module
+keeps the core library free of Spring dependencies for callers that
+don't want them.
+
+#### D47.5 — Reflection (default) + annotation processing (opt-in)
+
+**Decision.** Annotation discovery uses runtime reflection by default
+(`ReflectiveAnnotationScanner`). For applications targeting GraalVM
+native image (where reflection requires explicit configuration), an
+optional `onde-sdk-java-pro-annotation-processor` Maven module ships a
+compile-time `javax.annotation.processing.Processor` that generates a
+`META-INF/onde-annotations.json` manifest at build time. The runtime
+loads this manifest in preference to reflection if present.
+
+**Rationale.** Reflection is zero-config for the 90% case (Spring Boot,
+plain Java apps). Compile-time generation is opt-in for the GraalVM
+native-image case where reflection is a configuration burden.
+
+#### D47.6 — Public vs internal classification
+
+**PUBLIC** in `onde-sdk-java-core` (Apache 2.0):
+* `io.onde.sdk.persistence.ChainHeadStore`
+* `io.onde.sdk.persistence.ConsumerCheckpointer`
+* `io.onde.sdk.persistence.ChainHead` (value record)
+
+**PUBLIC** in `onde-sdk-java-pro`:
+* `io.onde.sdk.pro.runtime.OndeRuntime`
+* `io.onde.sdk.pro.runtime.OndeMetrics`
+* Spring Boot auto-configuration types (in the starter module).
+
+**INTERNAL** in `onde-sdk-java-pro`:
+* `io.onde.sdk.pro.runtime.internal.ReflectiveAnnotationScanner`
+* `io.onde.sdk.pro.runtime.internal.ProducerInvoker`
+* `io.onde.sdk.pro.persistence.internal.EmbeddedChainHeadStore`
+* `io.onde.sdk.pro.persistence.internal.EmbeddedConsumerCheckpointer`
+* The existing `io.onde.sdk.pro.consumer.ConsumerDispatcher` (extended
+  per D47.2; was already INTERNAL in 09.08).
+
+**INTERNAL** in `onde-store`:
+* `io.onde.store.internal.persistence.StoreBackedChainHeadStore`
+* `io.onde.store.internal.persistence.StoreBackedConsumerCheckpointer`
