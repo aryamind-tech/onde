@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.1  
+**Version:** v3.0.2  
 **Date:** 2026-05-09  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -102,7 +102,11 @@ canonical-encoding clarification), not any behaviour change.
 
 The v3.0.1 patch increment (2026-05-09) adds the Native Mode multi-segment Merkle protocol
 (D43) without breaking pre-existing single-segment `.owp` files (per D43.5 byte-identity
-commitment).
+commitment). The v3.0.2 patch increment (2026-05-09) ships the aggregation runtime (D44 /
+prompt 09.08): `ReorderBuffer` interface + `CaffeineReorderBuffer` impl, `DeduplicationIndex`
+interface with Store-backed and Embedded impls, `AggregationPartial` lifecycle event,
+`Ordering.CAUSAL` / `Ordering.AGGREGATION` consumer runtimes. Closes the v0.1.0 §13.9
+deferral.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -760,9 +764,22 @@ they do can be reproduced by directly calling `onde-protocol` types.
 
 The annotation surface (`@OndeProducer`, `@OndeConsumer`, `@OndeAggregationProducer`) ships
 in this artefact (`io.onde.sdk.annotations`). The runtime that interprets the annotations
-ships in `onde-sdk-java-pro` (post-MVP placeholder per §13.9). At v0.1.0, the annotations
-are declarative markers — useful for IDE tooling and future runtime, but not yet
-functionally interpreted.
+ships in `onde-sdk-java-pro` (D44 / v3.0.2). At v0.1.0:
+
+* `@OndeConsumer(from=..., ordering=Ordering.CAUSAL)` routes events through the SDK's
+  `ReorderBuffer` (D44.2) so causal predecessors arrive before dependents. Default
+  `Ordering.CHAIN` bypasses the buffer for direct chain-order delivery.
+  `Ordering.AGGREGATION` shares the multi-input join machinery from
+  `@OndeAggregationProducer`.
+* `@OndeAggregationProducer` runtime auto-injects `intended_after` from the consumed input
+  hashes, derives the deterministic idempotency token via `IdempotencyTokenDeriver` (D44.3:
+  SHA-256 over lex-sorted concatenation), and writes the output event through the producer's
+  dedup-aware pathway. `DeduplicationIndex` (D44.4) ships in two implementations:
+  `StoreBackedDeduplicationIndex` (RocksDB cf_dedup, when connected to Onde Store) and
+  `EmbeddedDeduplicationIndex` (standalone embedded RocksDB, SDK-only deployments).
+* The annotations remain useful for IDE tooling and for callers using the SDK without the
+  pro-tier runtime; the ordering / aggregation behaviour activates when the pro-tier runtime
+  is on the classpath.
 
 ### §6.3 Canonical serialisation
 
@@ -1084,25 +1101,24 @@ prompt may wire `ArchUnit` / `jdeps` enforcement to fail builds on such imports.
 
 `intended_after` is the protocol-level primitive for causal ordering: an event's
 `intended_after` field lists the predecessor event hashes the consumer must process before
-this event. The Java reorder buffer (`io.onde.sdk.pro.consumer.ReorderBuffer`) holds events
-until their `intended_after` predecessors arrive, releases them in causal order, and times
-out via configurable TTL when predecessors don't arrive.
+this event. The Java reorder buffer (`io.onde.sdk.pro.consumer.ReorderBuffer` interface +
+`CaffeineReorderBuffer` default impl per D44.2) holds events until their `intended_after`
+predecessors arrive, releases them in causal order, and routes TTL-expired events through
+the configured `BufferEvictionPolicy` — default `AnomalyEmittingEvictionPolicy` emits an
+`anomaly.predecessor_missing` event AND delivers the original event (D44.2 anti-pattern:
+silent drop on TTL is data loss). 30-second TTL default per §9.6.
 
-The reorder buffer is in `onde-sdk-java-pro` (post-MVP placeholder per §13.9). At v0.1.0,
-producers can emit events with `intended_after` references (the protocol-level primitive
-ships in `onde-protocol`); consumers that want causal-ordered delivery rely on the
-post-MVP runtime.
+The reorder buffer ships in `onde-sdk-java-pro` (D44 / v3.0.2). All three ordering modes
+ship at v0.1.0 per v2.3 §T10:
 
-Three ordering modes are defined per v2.3 §T10 (modes 2 and 3 require the post-MVP
-consumer runtime):
-
-1. **Chain order (shipped at v0.1.0)** — events delivered in the producer's chain order. The
-   framework guarantees that within one producer, the consumer sees events in
-   `parent_hash`-linked order.
-2. **Causal order (post-MVP)** — events delivered respecting `intended_after`
-   predecessors, possibly across producers.
-3. **Aggregation order (post-MVP)** — events grouped by `@OndeAggregationProducer` key
-   and delivered exactly-once per group.
+1. **Chain order** (`Ordering.CHAIN`, default) — events delivered in the producer's chain
+   order. The framework guarantees that within one producer, the consumer sees events in
+   `parent_hash`-linked order. Bypasses the reorder buffer.
+2. **Causal order** (`Ordering.CAUSAL`) — events delivered respecting `intended_after`
+   predecessors, possibly across producers. Routed through `ReorderBuffer`.
+3. **Aggregation order** (`Ordering.AGGREGATION`) — events grouped by
+   `@OndeAggregationProducer` key and delivered exactly-once per group. Shares the
+   multi-input join machinery from D44.6.
 
 ### §9.3 Lineage and aggregation guarantees
 
@@ -1110,20 +1126,26 @@ What ships at v0.1.0:
 
 - The protocol substrate: `intended_after` on every event, `CompoundEvent` for atomic
   multi-output per §3.7, schema-bound lineage via `schema_hash`, lifecycle events for
-  schema migration / key rotation / producer registration.
-- The annotation contract: `@OndeAggregationProducer` ships in `onde-sdk-java-core`.
+  schema migration / key rotation / producer registration / aggregation partials per D44.5.
+- The annotation contract: `@OndeAggregationProducer` and `@OndeConsumer` ship in
+  `onde-sdk-java-core` (Apache 2.0).
+- The `Ordering` enum (`CHAIN`, `CAUSAL`, `AGGREGATION`) ships in `onde-sdk-java-core` per
+  D44.7.
+- `ReorderBuffer` runtime that interprets `intended_after` for consumers — interface plus
+  `CaffeineReorderBuffer` default impl in `onde-sdk-java-pro` (D44.2).
+- `AggregationProducerProcessor` runtime that interprets `@OndeAggregationProducer` in
+  `onde-sdk-java-pro`, with auto-injected `intended_after` and deterministic idempotency
+  tokens via `IdempotencyTokenDeriver` (D44.3 / D44.6).
+- Exactly-once aggregation guarantee via `DeduplicationIndex` (D44.4) — interface in
+  `onde-sdk-java-core`, two implementations in v0.1.0:
+  `StoreBackedDeduplicationIndex` (RocksDB cf_dedup, when connected to Onde Store) and
+  `EmbeddedDeduplicationIndex` (standalone embedded RocksDB, SDK-only deployments).
 
 What's deferred to post-MVP (§13):
 
-- `ReorderBuffer` runtime that interprets `intended_after` for consumers (in
-  `onde-sdk-java-pro` placeholder).
-- `AggregationProducerProcessor` runtime that interprets `@OndeAggregationProducer` (in
-  `onde-sdk-java-pro` placeholder).
-- Exactly-once aggregation guarantee.
-
-The protocol substrate is sufficient for an in-house consumer to implement causal-order
-delivery directly against `onde-protocol` types. A customer who needs aggregation today
-must build their own runtime against the SDK core annotations.
+- T13 CRDT gossip layer for cross-region aggregation coordination.
+- Cross-chain aggregation (Onde Connect territory — §13.1).
+- External Mode multi-segment proofs in Onde Witness (D43.9).
 
 ### §9.4 Migration: provable, continuous, self-documenting
 
@@ -1367,7 +1389,7 @@ specific trigger applies.
 | §13.6 Verifiable read replicas + native S3 tiering | v2.3 §T20 detailed protocol (~120 lines). Architecture is designed but not shipped. | First paying Store customer with a multi-TB chain that needs cold-tier S3 + read replicas. | v2.3 §T20 design; future post-MVP design doc. |
 | §13.7 Event query index (former §T9) | v2.3 §T9 query API. Architecturally clean but not built. | Customer-driven (first customer who needs server-side filtering of large chains). | v2.3 §T9 design. |
 | §13.8 AutoPartition mode (former §T21) | v2.3 §T21 dynamic consumer scaling. | Customer-driven (first customer with consumer scale-out requirement that the manual-partition contract doesn't satisfy). | v2.3 §T21 design. |
-| §13.9 Aggregation runtime (former §T11/T12/T13) | The annotation contract (`@OndeAggregationProducer`) ships in `onde-sdk-java-core` (Apache 2.0); the runtime processor lives in `onde-sdk-java-pro`, which is itself a post-MVP placeholder. The line is annotation/runtime, not annotation existence. | First paying Store customer who needs exactly-once aggregation across producers. | v2.3 §T11/T12/T13 design; `onde-sdk-java-pro/src/main/java/io/onde/sdk/pro/aggregation/`. |
+| §13.9 ~~Aggregation runtime~~ — **SHIPPED in v3.0.2 (D44 / 09.08).** Both annotation contract (in `onde-sdk-java-core`) and runtime (in `onde-sdk-java-pro`) ship at v0.1.0 with two `DeduplicationIndex` implementations (Store-backed + Embedded). T13 CRDT gossip layer remains out of scope; deferred to a future customer-driven prompt. | n/a (shipped) | n/a (shipped) | D44 in `SPEC_DECISIONS.md`; `onde-sdk-java-pro/src/main/java/io/onde/sdk/pro/aggregation/`. |
 | §13.10 Node-to-node mTLS | `OndeNodeServer.start()` currently throws when `tlsEnabled=true` (the TLS guard predates wire-up). Event-level ECDSA cryptography is shipped (signing, verification, fingerprint binding); transport-layer mTLS for cluster communication is not. Production deployments rely on private-network or VPN isolation. | First paying Store customer with multi-node deployment requiring transport encryption (vs. relying on network-layer isolation). | v2.3 §T28 design; `onde-store/store-server/src/main/java/io/onde/store/internal/crypto/NodeIdentity.java`. |
 | §13.11 Public Transparency Mode | v2.3 §T16. No paying customer driving the use case; removed entirely from v3.0 body. If a customer ever asks, returns as a separate "Onde Transparency" module in a future spec revision. | Specific external-publication requirement from a paying customer. | v2.3 §T16 design (deprecated). |
 
@@ -1419,6 +1441,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D32–D40 | Dual payload mode (PM.01, spec v2.4) | §5 |
 | D41 | Store public API vs internal classification | §9.1 |
 | D43 | Multi-segment Merkle architecture: rotation triggers (D43.1), within-segment anchor semantics (D43.2 R3), byte-identity preservation (D43.5), rotation seam atomicity (D43.6), leaf-prefix path encoding (D43.8), External Mode single-segment scope (D43.9) | §3.7, §4.2, §4.4 |
+| D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7) | §6.2, §9.2, §9.3 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1554,6 +1577,35 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.1 → v3.0.2 (2026-05-09)**
+
+Patch increment shipping the aggregation runtime per D44 (prompt 09.08). Closes the
+v0.1.0 §13.9 "Aggregation runtime" deferral — both annotation contract and runtime
+processor ship together, with two `DeduplicationIndex` implementations (Store-backed +
+Embedded) so aggregation works with or without Onde Store. T13 CRDT gossip layer remains
+out of scope.
+
+- **§6.2** — replaced "annotations are declarative markers" framing with the actual v3.0.2
+  runtime behaviour: `@OndeConsumer(ordering=Ordering.CAUSAL)` routes through `ReorderBuffer`
+  (D44.2); `@OndeAggregationProducer` auto-injects `intended_after` and idempotency tokens
+  (D44.3 / D44.6).
+- **§9.2** — removed "(post-MVP)" qualifiers on causal and aggregation ordering. All three
+  ordering modes ship at v0.1.0; documented `AnomalyEmittingEvictionPolicy` as the default
+  TTL behaviour.
+- **§9.3** — moved `ReorderBuffer`, `AggregationProducerProcessor`, and exactly-once
+  aggregation from "deferred" to "shipped" lists. Added `DeduplicationIndex` two-impl
+  enumeration (Store-backed + Embedded). Cross-region / Onde Connect / External Mode
+  multi-segment remain deferred.
+- **§13.9** — line struck-through; aggregation runtime is now SHIPPED, no longer in the
+  out-of-MVP table. T13 deferral note retained.
+- **Appendix B** — D44 row added enumerating sub-decisions D44.1–D44.7.
+- **Appendix D** — this entry.
+
+Validation evidence: 65/65 sdk-pro tests pass (incl. 2-fixture parameterized §T11 §12.1
+payment workflow end-to-end test against both `DeduplicationIndex` impls), 88/88
+onde-protocol tests (incl. AggregationPartial codec round-trip + determinism), 9/9
+StoreBackedDeduplicationIndex tests in onde-store, 6/6 onde-sdk-java-core tests.
 
 **v3.0 → v3.0.1 (2026-05-09)**
 
