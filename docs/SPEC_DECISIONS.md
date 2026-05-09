@@ -2205,3 +2205,280 @@ isn't surprised when Phase 2+ takes multiple turns rather than one.
   rest of 09.06.5 and all subsequent prompts before launch.
 
 Phases 2–11 are now unblocked. Implementation starts in Phase 2.
+
+## D46 — Node-to-node mTLS (prompt 09.10, added 2026-05-08)
+
+D46 collects the architectural decisions for v0.1.0 cluster node-to-node
+mutual TLS in Onde Store. Closes the v0.1.0 §13.10 "Node-to-node mTLS"
+deferral and removes the throw-on-startup safety guard in
+`OndeNodeServer.start()` that has stood in for real mTLS wiring since
+week-2. Substrate is v2.3 §T28 §19.1; two architectural improvements
+land in this prompt over the original draft:
+
+1. **Trust establishment is a strategy** (D46.2). v2.3 hardcoded
+   trust-on-first-connect (TOFC). D46 makes it pluggable so enterprise
+   customers with internal PKI can swap in alternative trust models
+   without re-architecting the trust-store-as-Onde-log substrate.
+2. **Cert expiry is explicit** (D46.6). v2.3 specified revocation but
+   not expiry handling. Expired certs are treated as auto-revoked at
+   `notAfter` so customers running clusters past 1-year cert validity
+   don't get unexplained connection failures.
+
+Spans `onde-protocol` (Apache 2.0, three new lifecycle event types),
+`onde-store/store-server` (proprietary, cert generation + trust store +
+mTLS handshake + policy strategy), and `onde-cli` (proprietary, four
+new CLI commands).
+
+#### D46.1 — Cert generation (cites v2.3 §T28 §19.1)
+
+**Decision.** Each node generates its own ECDSA P-256 keypair and
+self-signed X.509 certificate at first start. The same algorithm
+matches event-level signing (§3.3) so the per-node identity has one
+underlying keypair (NodeIdentity) reused for both event signing and
+TLS endpoint authentication.
+
+| Field                  | Value                                           |
+|------------------------|-------------------------------------------------|
+| Algorithm              | ECDSA P-256, SHA-256-with-ECDSA signature alg   |
+| Subject DN             | `CN={node_id}, O=Onde, OU={cluster_id}`         |
+| Subject Alt Name       | hostname + IP (DNSName + IPAddress)             |
+| Validity               | 1 year from generation (configurable)            |
+| Key usage              | digitalSignature, keyEncipherment               |
+| Extended key usage     | serverAuth, clientAuth (mTLS requires both)     |
+
+Cert stored at `{data_dir}/keys/node.crt` (PEM); private key at
+`{data_dir}/keys/node.key` (PEM, file permissions 0600).
+BouncyCastle (already a transitive dep) does the X.509 building.
+
+**Rationale.** Self-signed + per-node identity matches the v2.3
+chain-as-trust-substrate model — no external CA, no shared secret, no
+DNS-validated certs. The cluster builds its own trust by recording
+peer cert fingerprints in the node-trust log (D46.3).
+
+#### D46.2 — `TrustEstablishmentPolicy` strategy + TOFC default
+
+**Decision.** Trust establishment is exposed as a PUBLIC strategy
+interface in `io.onde.store.crypto`:
+
+```java
+public interface TrustEstablishmentPolicy {
+    TrustDecision evaluateUnknownPeer(X509Certificate peerCert,
+                                       NodeIdentity localNode,
+                                       ClusterContext cluster);
+}
+
+public enum TrustDecision { TRUST_AND_RECORD, REFUSE }
+```
+
+v0.1.0 ships one internal default implementation:
+`io.onde.store.internal.crypto.TrustOnFirstConnectPolicy` (TOFC),
+gated by a single operator flag `clusterJoinAllowed` on `TlsConfig`:
+
+* `clusterJoinAllowed=true` → unknown peers TRUST_AND_RECORD (TOFC
+  accepts new nodes; planned cluster expansion window).
+* `clusterJoinAllowed=false` → unknown peers REFUSE (default; only
+  previously-trusted nodes connect).
+
+Operators flip the flag during planned cluster expansion and flip it
+back when expansion completes.
+
+**Future implementations** (post-v0.1.0, customer-driven, not shipped):
+* `InternalCAPolicy` — verify peer cert is signed by customer's
+  internal CA.
+* `PreSharedFingerprintsPolicy` — verify peer cert hash is in a
+  pre-distributed list.
+* Custom enterprise integrations.
+
+**Rationale.** Criteria-based reassessment over v2.3's hardcoded TOFC.
+Hardcoding locks the trust model — enterprise PKI customers can't
+integrate without re-architecting. A strategy interface costs ~30 lines
+and unlocks substantial integration headroom. The default
+implementation is internal because customers swap implementations via
+configuration, not by importing the default class.
+
+#### D46.3 — Trust store as Onde log (cites v2.3 §T28 §19.1)
+
+**Decision.** The `node-trust` store is itself an Onde chain. Three
+new lifecycle event types are added to
+`onde-protocol/src/main/proto/lifecycle_event.proto`:
+
+```proto
+message NodeTrustEstablished {
+  string node_id          = 1;
+  bytes  cert_hash        = 2;  // SHA-256 of peer's cert DER
+  bytes  cert_der         = 3;  // full peer cert
+  int64  established_hlc  = 4;
+  string established_via  = 5;  // policy implementation that approved
+}
+
+message NodeCertRotated {
+  string node_id              = 1;
+  bytes  old_cert_hash        = 2;
+  bytes  new_cert_hash        = 3;
+  bytes  new_cert_der         = 4;
+  int64  rotated_hlc          = 5;
+  int64  old_cert_retire_hlc  = 6;
+}
+
+message NodeTrustRevoked {
+  string node_id     = 1;
+  bytes  cert_hash   = 2;
+  string reason      = 3;  // "compromise", "decommission", "rotation_complete", "expired"
+  int64  revoked_hlc = 4;
+}
+```
+
+Each event carries the standard chain envelope (parent_hash, hlc,
+schema_hash, producer-key fingerprint, ECDSA signature). Schema
+hashes registered in `LifecycleSchemaHashes` as `NODE_TRUST_ESTABLISHED`,
+`NODE_CERT_ROTATED`, `NODE_TRUST_REVOKED`.
+
+**Rationale.** Chain-as-revocation-list inherits the protocol's
+tamper-detection and audit log for free. No separate database, no
+separate signing keys, no separate replication path. Restart recovery
+of a node's trust store is mechanical chain replay (replay the
+`node-trust/{cluster_id}` chain, build the in-memory trust set from
+established → revoked events).
+
+#### D46.4 — Trust store distribution
+
+**Decision.** A new node joins an existing cluster via:
+
+1. Operator runs `onde cluster join --bootstrap=<existing_node_addr>`
+   on the new node.
+2. New node A starts with empty local trust store.
+3. A connects to the bootstrap node B over mTLS. With
+   `clusterJoinAllowed=true` on B's policy, TOFC accepts A and writes
+   `node.trust-established` for A's cert. Symmetrically A writes
+   `node.trust-established` for B's cert.
+4. A pulls B's `node-trust` chain via the existing chain-read gRPC
+   API and replays it, building its local trust store.
+5. For each previously-trusted node in the trust store, A initiates a
+   connection (operator-gated by `clusterJoinAllowed` on the peers).
+
+**Rationale.** Self-bootstrapping with no external CA, no shared
+infrastructure, no out-of-band fingerprint distribution. The
+chain-read API already exists; the cluster-join command is a thin CLI
+wrapper around it.
+
+#### D46.5 — Cert rotation (cites v2.3 §T28 §19.1)
+
+**Decision.** Operator runs `onde rotate-node-key` on a node:
+
+1. Generate new ECDSA P-256 keypair + new self-signed cert (per D46.1).
+2. Write `node.cert-rotated` event referencing old + new cert hashes
+   plus an `old_cert_retire_hlc` set to `now + oldCertRetireTtl`
+   (default 7 days).
+3. The new cert is active immediately; the old cert remains valid
+   until `old_cert_retire_hlc` so peers replicating the rotation
+   event can transition without dropped connections.
+4. After TTL, the node (or any peer) writes
+   `node.trust-revoked(reason="rotation_complete")` for the old cert.
+
+Other cluster nodes receive the rotation event via normal chain
+replication of `node-trust/{cluster_id}` and update their in-memory
+trust store accordingly.
+
+**Rationale.** Two-phase commit at the chain level — rotation event
+goes in BEFORE the old cert stops working, so peers have a
+deterministic record of the transition. Retire TTL prevents the
+race where a slow-replicating peer still trusts only the old cert.
+
+#### D46.6 — Cert expiry handling (NEW vs original draft)
+
+**Decision.** Cert validity period is enforced at peer verification
+time and propagated to the trust log:
+
+1. On every peer cert presented (handshake-time), check
+   `notBefore ≤ now ≤ notAfter`.
+2. If expired (`now > notAfter`): refuse the connection AND emit
+   `node.trust-revoked(reason="expired")` to the trust log.
+3. Expired certs are treated as auto-revoked; from the trust store's
+   perspective the entry behaves identically to an explicit
+   `onde trust revoke-node` (D46.7).
+4. The auto-revoke event is emitted at most once per cert hash (the
+   trust log replay deduplicates — already-revoked certs don't
+   re-emit).
+
+**Rationale.** Criteria-based reassessment over v2.3 (which specified
+explicit revocation but no expiry handling). Without expiry, customers
+running clusters past the 1-year cert validity get unexplained
+connection failures. Auto-revoke-on-expiry produces a clear log entry
+and surfaces in `onde trust list-nodes`. Operators don't have to
+manually revoke certs that have aged out.
+
+#### D46.7 — Compromise handling (cites v2.3 §T28 §19.1)
+
+**Decision.** `onde trust revoke-node <node_id> --confirm`:
+
+1. Operator-initiated; CLI requires `--confirm` (no accidental
+   revocation of the running node).
+2. Writes `node.trust-revoked(reason="compromise")` to the trust log.
+3. All cluster nodes see the event via normal chain replication and
+   refuse new connections from the revoked node.
+4. Existing connections drop within ~30 s (next gRPC keepalive cycle
+   re-validates against the trust store).
+5. The revoked node, if running, also sees its own revocation event
+   on log replication and self-shuts down (preventing it from
+   accidentally generating events while operators investigate).
+
+No CRL, no OCSP. The Onde chain IS the revocation list.
+
+**Rationale.** Replication is the propagation mechanism. The chain
+gives an auditable history of every revocation with cryptographic
+linkage — operators can prove who revoked what and when. Self-shutdown
+on observed revocation is defense-in-depth for the compromise case.
+
+#### D46.8 — `OndeNodeServer.start()` behaviour fix
+
+**Decision.** The throw-on-`tlsEnabled=true` guard at
+`io.onde.store.OndeNodeServer.start()` (week-2 placeholder) is
+removed. After this prompt:
+
+* `tlsEnabled=false` → plaintext gRPC (development only; loud warning
+  on stderr).
+* `tlsEnabled=true` (recommended for production) → preflight verifies
+  cert + key file paths exist or can be generated, builds Netty
+  `SslContext` via `MtlsHandshake`, registers it on the
+  `NettyServerBuilder`, and proceeds.
+
+Config validation moves to startup-time preflight with clear,
+actionable error messages — NOT generic `IllegalStateException`. The
+guard must be removed regardless of full mTLS shipping completeness;
+the throw-on-startup behaviour is a correctness bug.
+
+**Rationale.** The throw is a placeholder, not a feature. Once mTLS
+ships, the placeholder must come out — leaving it in would prevent
+production deployments from setting `tlsEnabled=true` even though the
+implementation supports it.
+
+#### D46.9 — Public vs internal classification
+
+**Decision.** Per the D41 / D45.7 PUBLIC/INTERNAL split convention:
+
+**PUBLIC** (`io.onde.store.*`):
+* `io.onde.store.crypto.TlsConfig` — TLS configuration record carried
+  by `OndeNodeServerConfig.tlsConfig()`.
+* `io.onde.store.crypto.TrustEstablishmentPolicy` — strategy interface.
+* `io.onde.store.crypto.TrustDecision` — enum.
+* `io.onde.store.crypto.ClusterContext` — read-only context the policy
+  receives at decision time.
+
+**INTERNAL** (`io.onde.store.internal.*`):
+* `io.onde.store.internal.crypto.NodeCertManager`
+* `io.onde.store.internal.crypto.NodeTrustStore`
+* `io.onde.store.internal.crypto.NodeTrustLog`
+* `io.onde.store.internal.crypto.MtlsHandshake`
+* `io.onde.store.internal.crypto.TrustOnFirstConnectPolicy`
+
+`TrustEstablishmentPolicy` is PUBLIC because customers may want to
+provide their own implementations (the strategy interface is the
+extension point per D46.2). `TrustOnFirstConnectPolicy` stays internal
+because it's the v0.1.0 default — customers wanting to swap
+implementations replace via configuration, not by importing the
+default class.
+
+The existing `NodeIdentity` class (event signing) stays in
+`io.onde.store.internal.crypto` and is reused as the underlying
+keypair for `NodeCertManager`. No PUBLIC API leak: the X.509
+machinery operates on `NodeIdentity` via its public-key accessor only.
