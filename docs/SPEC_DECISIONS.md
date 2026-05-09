@@ -1637,6 +1637,207 @@ per-segment Merkle roots."
 
 ---
 
+## D44 — Aggregation runtime (prompt 09.08, added 2026-05-09)
+
+D44 collects the architectural decisions for the v0.1.0 aggregation runtime
+(v2.3 §T10 / §T11 / §T12). T13 (CRDT gossip layer) is OUT OF SCOPE for v0.1.0.
+D44 spans `onde-protocol` (Apache 2.0, the `AggregationPartial` event schema),
+`onde-sdk-java-pro` (proprietary, the runtime processor + interfaces + default
+implementations), and `onde-store` (proprietary, the RocksDB-backed
+`StoreBackedDeduplicationIndex`).
+
+### D44.1 — Three ordering modes (cites v2.3 §T10 §7.1)
+
+**Decision.** The Onde protocol guarantees three classes of ordering, all
+shipping in v0.1.0:
+
+1. **Per-producer ordering — HARD.** Events from the same producer are totally
+   ordered via the chain-hash chain. `parent_hash` linkage is the canonical
+   tamper detector (Invariant I5).
+2. **Declared causal ordering — HARD.** Events from different producers can
+   declare causal precedence via the `intended_after` field (a list of
+   predecessor event hashes). Consumers MUST process every hash in
+   `intended_after` before processing the event itself.
+3. **Concurrent independent events — Undefined by design.** Events with no
+   causal relationship have no ordering guarantee. The protocol does not
+   impose a wall-clock total order; HLC is monotonic per-producer but
+   incomparable across producers.
+
+**Rationale.** Matches v2.3 §T10 §7.1 verbatim. The "undefined by design"
+clause is intentional: it preserves the Four Principles (no producer
+coordinates with another producer to establish a global order). Customers
+that need a global order build it on top, with explicit `intended_after`
+declarations.
+
+### D44.2 — `ReorderBuffer` interface + Caffeine implementation
+
+**Decision.** `ReorderBuffer` ships as an interface in `onde-sdk-java-pro`,
+NOT as a Caffeine-specific class. Eviction policy is a separate interface
+so caching mechanism and policy can vary independently.
+
+```java
+public interface ReorderBuffer {
+    void add(OndeEvent event);
+    Collection<OndeEvent> drain(byte[] predecessorHash);
+    EvictionResult evictExpired();
+    int pendingCount();
+}
+
+public interface BufferEvictionPolicy {
+    EvictionResult onTimeout(OndeEvent event);
+}
+
+public enum EvictionAction {
+    DROP, DELIVER_WITH_ANOMALY, DELIVER_SILENT
+}
+```
+
+v0.1.0 default: `CaffeineReorderBuffer` (Caffeine cache with TTL eviction)
+wired with `AnomalyEmittingEvictionPolicy`. The default policy emits
+`anomaly.predecessor_missing` events to the consumer's correction audit
+log AND delivers the original event to the consumer (`DELIVER_WITH_ANOMALY`).
+Dropping events on TTL expiry is a contract violation — silent data loss.
+
+**TTL default.** 30 seconds, per v3.0 §9.6 operational defaults table.
+
+**Rationale.** Separation of concerns. Caching mechanism (Caffeine) is
+distinct from policy (TTL behaviour, anomaly emission). Future
+implementations (in-memory unbounded, Guava cache, custom) plug in without
+re-architecting. Most modular and most reusable.
+
+### D44.3 — Idempotency token derivation (cites v2.3 §T12)
+
+**Decision.**
+
+```
+idempotencyToken = SHA-256(input_hash_1 || input_hash_2 || ... || input_hash_N)
+```
+
+Input hashes MUST be lex-sorted before concatenation (32-byte big-endian
+comparison). Determinism is mandatory: an aggregator restarting mid-join
+must produce the same token regardless of input arrival order.
+
+**Rationale.** Matches v2.3 §T12. Lex-sort is the simplest stable order
+that doesn't depend on producer-side state. Insertion-order tokens would
+make exactly-once delivery impossible across restarts.
+
+### D44.4 — `DeduplicationIndex` interface + two implementations
+
+**Decision.** `DeduplicationIndex` ships as an interface in
+`onde-sdk-java-pro`. Two implementations ship in v0.1.0:
+
+```java
+public interface DeduplicationIndex {
+    /**
+     * Atomic check-and-insert. If token is already present, returns existing
+     * outputHash; otherwise inserts (token → outputHash) and returns the
+     * same outputHash.
+     */
+    byte[] lookupOrInsert(byte[] idempotencyToken, byte[] outputHash);
+
+    /**
+     * Recovery from chain replay. Used at startup if the local index is
+     * missing or corrupted.
+     */
+    void rebuildFromChain(Iterable<OndeEvent> aggregationOutputs);
+}
+```
+
+* **`StoreBackedDeduplicationIndex`** in
+  `onde-store/store-server/src/main/java/io/onde/store/internal/aggregation/`.
+  Backed by RocksDB column family `cf_dedup`. Used when the producer is
+  connected to Onde Store. Atomicity via RocksDB OptimisticTransactionDB
+  (the same primitive that backs `cf_heads` CAS).
+* **`EmbeddedDeduplicationIndex`** in
+  `onde-sdk-java-pro/src/main/java/io/onde/sdk/pro/aggregation/`. Backed by
+  an embedded KV store (MapDB by default; alternative impls for BoltDB / H2
+  acceptable). WAL ensures durability across restarts. Used in SDK-only
+  deployments where no Onde Store is available.
+
+Both implementations rebuild from chain replay if the local index is
+missing or corrupted. The `aggregation.partial` events plus the output
+events contain full information to reconstruct deterministically.
+
+**Rationale.** A RocksDB-only `DeduplicationIndex` would lock aggregation
+to Store deployments, contradicting the SDK-split philosophy
+(`onde-sdk-java-core` Apache 2.0 + `onde-sdk-java-pro` proprietary, both
+deployable without Onde Store). The interface + two implementations
+preserves "aggregation runs anywhere" while letting Store-backed
+deployments share the existing RocksDB primitives.
+
+### D44.5 — `aggregation.partial` event (cites v2.3 §T11)
+
+**Decision.** New lifecycle event type added to
+`onde-protocol/src/main/proto/lifecycle_event.proto`:
+
+```proto
+message AggregationPartial {
+  string aggregation_id      = 1;
+  bytes  received_hash       = 2;
+  repeated bytes waiting_for = 3;
+  bytes  partial_state       = 4;
+}
+```
+
+Added to the `LifecycleEvent` oneof at the next free field number. The
+schema_hash is computed via `SHA-256(canonical proto bytes of the
+AggregationPartial DescriptorProto)` and registered in
+`io.onde.protocol.lifecycle.LifecycleSchemaHashes` alongside
+`SEGMENT_ROTATION`.
+
+**Recovery semantics.** On restart, the aggregation producer replays its
+own log, finds pending `aggregation.partial` events, reconstructs
+in-progress joins, replays upstream logs from recorded positions, and
+resumes with recovered state. No external state store; the
+`aggregation.partial` events ARE the persisted state.
+
+### D44.6 — `@OndeAggregationProducer` runtime in `onde-sdk-java-pro` (LOCKED)
+
+**Decision.** The `@OndeAggregationProducer` and `@OndeConsumer`
+annotation contracts already ship in `onde-sdk-java-core` (Apache 2.0).
+The runtime that interprets them ships in `onde-sdk-java-pro`
+(proprietary). This split is locked.
+
+The runtime auto-injects per method invocation:
+
+* `intended_after = [hash of each consumed input event]`
+* `idempotencyToken = SHA-256(sorted_input_hashes)` per D44.3
+* An `aggregation.partial` event on every partial input received
+  (D44.5)
+
+Developer code receives input events as method arguments; the framework
+handles cryptographic plumbing. The output of the developer's method is
+written through `ProducerContext`, which consults the
+`DeduplicationIndex` (D44.4) before persisting.
+
+**Rationale.** The annotation surface is the contract — Apache 2.0 so
+any consumer can mark methods. The runtime is the value-add — proprietary
+because it bundles ordering / dedup / state-recovery primitives that
+took weeks to design correctly. Customers using the annotations without
+the runtime get nothing (no auto-injection); customers using the runtime
+without Onde Store get the embedded-KV path (D44.4).
+
+### D44.7 — `Ordering.CAUSAL` consumer runtime
+
+**Decision.** `@OndeConsumer(from=..., ordering=Ordering.CAUSAL)` routes
+events through the `ReorderBuffer` (D44.2). Three modes ship in v0.1.0:
+
+* `Ordering.CHAIN` (default) — bypasses the `ReorderBuffer`. Events
+  delivered in chain order from the source log; consumer responsible for
+  any cross-log reordering.
+* `Ordering.CAUSAL` — events buffered until every `intended_after`
+  predecessor has been seen, then released in causal order. TTL eviction
+  per D44.2.
+* `Ordering.AGGREGATION` — multi-input join semantics (the
+  `@OndeAggregationProducer` machinery from D44.6, exposed at the
+  consumer side for read-side aggregation).
+
+The `Ordering` enum is added to `onde-sdk-java-core` alongside the
+`@OndeConsumer` annotation; the dispatch runtime is in
+`onde-sdk-java-pro`.
+
+---
+
 ### Open questions surfaced during Phase 1 (must resolve before Phase 2)
 
 The decisions above are recorded as the prompt's author wrote them. Phase 1's
