@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.3  
+**Version:** v3.0.4  
 **Date:** 2026-05-08  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -1080,7 +1080,7 @@ public types so customers can wire dashboards and alerts to them.
 #### Public API surface
 
 Per D6 / D41 (PO.03), the public API is `io.onde.store.*` excluding `io.onde.store.internal.*`.
-38 PUBLIC API types; 47 INTERNAL implementation types. The full classification is in
+42 PUBLIC API types; 52 INTERNAL implementation types. The full classification is in
 `onde-store/docs/api-classification-FINAL.md`.
 
 Three narrow interfaces keep public method signatures clean of internal types:
@@ -1117,6 +1117,37 @@ mutually-exclusive filter primitives — a single `QueryBuilder` execute combine
 one of `{eventType+time, schemaHash+time, seq range}`. `onde query` CLI exposes the same
 filters offline against a producer's RocksDB index (single-process invariant; producer
 must be offline).
+
+#### Node-to-node mTLS (D46 / 09.10)
+
+Cluster gRPC traffic is mutually authenticated via self-signed ECDSA P-256 X.509 certs
+(D46.1). Each node persists its cert + private key under `{dataDir}/keys/` and a chain-
+backed node-trust log under `{dataDir}/node-trust/log.dat` (D46.3). The trust log is an
+Onde chain — every event (`NodeTrustEstablished`, `NodeCertRotated`, `NodeTrustRevoked`)
+is hash-linked and signed, so tampering with any entry breaks the chain.
+
+`TrustEstablishmentPolicy` is a **PUBLIC strategy interface** (D46.2). v0.1.0 ships one
+default implementation, `TrustOnFirstConnectPolicy` (TOFC, internal), gated by the
+operator-controlled `clusterJoinAllowed` flag on `TlsConfig`. Customers with internal
+PKI plug in their own implementations (e.g. `InternalCAPolicy`,
+`PreSharedFingerprintsPolicy`) via `TlsConfig.Builder.trustPolicy(...)` without
+re-architecting the trust-store substrate. The framework owns the chain-write side-effect
+when a policy returns `TRUST_AND_RECORD`; implementations only decide.
+
+Cert expiry is auto-revoke per D46.6: peer certs presented past `notAfter` are refused at
+the handshake AND emit `node.trust-revoked(reason="expired")` for previously-trusted certs
+so customers running clusters past 1-year cert validity don't get unexplained connection
+failures. Explicit revocation (`onde trust revoke-node ... --confirm`) writes
+`reason="compromise"`. Cert rotation (`onde rotate-node-key`) writes `node.cert-rotated`
+with operator-controlled retire TTL (default 7 days). The chain IS the revocation list —
+no CRL, no OCSP.
+
+`OndeNodeServer.start()` no longer throws on `tlsEnabled=true` (D46.8). When enabled, it
+loads or generates the cert, opens the trust log, builds Netty `SslContext` via
+`MtlsHandshake`, and configures the gRPC server with mTLS + ALPN/HTTP2. When disabled,
+plaintext gRPC is used with a stderr warning. CLI commands `onde rotate-node-key`,
+`onde trust list-nodes`, `onde trust revoke-node`, `onde cluster join` operate offline
+against a node's data directory.
 
 Customer code MUST NOT import from `io.onde.store.internal.*`. The internal classes are
 public Java types (the `internal` is a *naming convention*, not a Java-language restriction)
@@ -1416,7 +1447,7 @@ specific trigger applies.
 | §13.7 ~~Event query index (former §T9)~~ — **SHIPPED in v3.0.3 (D45 / 09.09).** Embedded RocksDB query index ships at v0.1.0 with three filter primitives (eventType+time, schemaHash+time, seq range), public `QueryBuilder`/`QueryResult` API, and `onde query` CLI subcommand. Additive-extensible per D45.4 — future filters land as new builder methods + new column families without breaking existing callers. | n/a (shipped) | n/a (shipped) | D45 in `SPEC_DECISIONS.md`; `onde-store/store-server/src/main/java/io/onde/store/query/`. |
 | §13.8 AutoPartition mode (former §T21) | v2.3 §T21 dynamic consumer scaling. | Customer-driven (first customer with consumer scale-out requirement that the manual-partition contract doesn't satisfy). | v2.3 §T21 design. |
 | §13.9 ~~Aggregation runtime~~ — **SHIPPED in v3.0.2 (D44 / 09.08).** Both annotation contract (in `onde-sdk-java-core`) and runtime (in `onde-sdk-java-pro`) ship at v0.1.0 with two `DeduplicationIndex` implementations (Store-backed + Embedded). T13 CRDT gossip layer remains out of scope; deferred to a future customer-driven prompt. | n/a (shipped) | n/a (shipped) | D44 in `SPEC_DECISIONS.md`; `onde-sdk-java-pro/src/main/java/io/onde/sdk/pro/aggregation/`. |
-| §13.10 Node-to-node mTLS | `OndeNodeServer.start()` currently throws when `tlsEnabled=true` (the TLS guard predates wire-up). Event-level ECDSA cryptography is shipped (signing, verification, fingerprint binding); transport-layer mTLS for cluster communication is not. Production deployments rely on private-network or VPN isolation. | First paying Store customer with multi-node deployment requiring transport encryption (vs. relying on network-layer isolation). | v2.3 §T28 design; `onde-store/store-server/src/main/java/io/onde/store/internal/crypto/NodeIdentity.java`. |
+| §13.10 ~~Node-to-node mTLS~~ — **SHIPPED in v3.0.4 (D46 / 09.10).** Self-signed ECDSA P-256 X.509 certs per node, chain-as-trust-store substrate, `TrustEstablishmentPolicy` strategy with TOFC default, cert auto-revoke on expiry per D46.6, `OndeNodeServer.start()` throw-on-tlsEnabled removed per D46.8. CLI commands: `onde rotate-node-key`, `onde trust list-nodes`, `onde trust revoke-node`, `onde cluster join`. | n/a (shipped) | n/a (shipped) | D46 in `SPEC_DECISIONS.md`; `onde-store/store-server/src/main/java/io/onde/store/internal/crypto/`. |
 | §13.11 Public Transparency Mode | v2.3 §T16. No paying customer driving the use case; removed entirely from v3.0 body. If a customer ever asks, returns as a separate "Onde Transparency" module in a future spec revision. | Specific external-publication requirement from a paying customer. | v2.3 §T16 design (deprecated). |
 
 ---
@@ -1469,6 +1500,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D43 | Multi-segment Merkle architecture: rotation triggers (D43.1), within-segment anchor semantics (D43.2 R3), byte-identity preservation (D43.5), rotation seam atomicity (D43.6), leaf-prefix path encoding (D43.8), External Mode single-segment scope (D43.9) | §3.7, §4.2, §4.4 |
 | D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7) | §6.2, §9.2, §9.3 |
 | D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
+| D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1604,6 +1636,32 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.3 → v3.0.4 (2026-05-08)**
+
+Patch increment shipping node-to-node mTLS per D46 (prompt 09.10). Closes the v0.1.0
+§13.10 "Node-to-node mTLS" deferral and removes the throw-on-startup placeholder in
+`OndeNodeServer.start()` that has stood in for real mTLS since week-2. Two architectural
+improvements over the original v2.3 §T28 §19.1 draft: `TrustEstablishmentPolicy` is a
+PUBLIC strategy interface so enterprise customers integrate internal PKI without
+re-architecting; cert expiry is auto-revoked per D46.6 so clusters running past 1-year
+cert validity don't fail silently.
+
+- **§9.1** — added "Node-to-node mTLS (D46 / 09.10)" subsection documenting cert lifecycle,
+  trust-store-as-Onde-log substrate, the strategy interface + TOFC default, expiry
+  auto-revoke, and the four CLI commands. Public/internal type counts updated from 38/47
+  to 42/52 to reflect `TlsConfig`, `TrustEstablishmentPolicy`, `TrustDecision`,
+  `ClusterContext`, `NodeCertManager`, `NodeTrustLog`, `NodeTrustStore`, `MtlsHandshake`,
+  `TrustOnFirstConnectPolicy`.
+- **§13.10** — line struck-through; mTLS is now SHIPPED, no longer in the out-of-MVP table.
+- **Appendix B** — D46 row added enumerating sub-decisions D46.1–D46.9.
+- **Appendix D** — this entry.
+
+Validation evidence: 112/112 onde-protocol tests pass (incl. 16 NodeTrustCodec
+determinism), 372/372 onde-store tests pass (incl. 8 NodeCertManager, 7
+TrustOnFirstConnectPolicy, 10 NodeTrustStore, 12 MtlsHandshake including custom-policy
+plug-in + expired-peer auto-revoke, 5 OndeNodeServerTls), 39/39 onde-cli tests pass
+(incl. 6 trust list-nodes/revoke-node, 3 rotate-node-key, 2 cluster join).
 
 **v3.0.2 → v3.0.3 (2026-05-08)**
 
