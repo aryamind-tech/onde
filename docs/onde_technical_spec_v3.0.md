@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.4  
+**Version:** v3.0.5  
 **Date:** 2026-05-08  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -755,7 +755,7 @@ Status: shipped in v0.1.0. Originally categorised as proprietary (in `io.onde.st
 and moved to Apache 2.0 in prompt 07.06.2 (2026-05-08) to remove the licensing friction
 that blocked third-party language SDK development.
 
-### §6.2 Event builders
+### §6.2 Event builders and the annotation runtime
 
 The `OndeEvent` record's compact constructor is in `onde-protocol`, but `onde-sdk-java-core`
 provides convenience builders that wrap typical producer flows: build a chain head, emit a
@@ -763,23 +763,58 @@ schema-evolved event, emit a tag, emit a compound event. These are thin adapters
 they do can be reproduced by directly calling `onde-protocol` types.
 
 The annotation surface (`@OndeProducer`, `@OndeConsumer`, `@OndeAggregationProducer`) ships
-in this artefact (`io.onde.sdk.annotations`). The runtime that interprets the annotations
-ships in `onde-sdk-java-pro` (D44 / v3.0.2). At v0.1.0:
+in `onde-sdk-java-core` (Apache 2.0, `io.onde.sdk.annotations`). The runtime that interprets
+the annotations ships in `onde-sdk-java-pro` (D44 / v3.0.2 for aggregation; D47 / v3.0.5 for
+the broader producer + consumer runtime). The annotations are NOT mere declarative markers —
+they drive a real runtime (resolves M1 contradiction in pre-09.11 §6.2 prose).
 
-* `@OndeConsumer(from=..., ordering=Ordering.CAUSAL)` routes events through the SDK's
-  `ReorderBuffer` (D44.2) so causal predecessors arrive before dependents. Default
-  `Ordering.CHAIN` bypasses the buffer for direct chain-order delivery.
-  `Ordering.AGGREGATION` shares the multi-input join machinery from
-  `@OndeAggregationProducer`.
-* `@OndeAggregationProducer` runtime auto-injects `intended_after` from the consumed input
-  hashes, derives the deterministic idempotency token via `IdempotencyTokenDeriver` (D44.3:
-  SHA-256 over lex-sorted concatenation), and writes the output event through the producer's
-  dedup-aware pathway. `DeduplicationIndex` (D44.4) ships in two implementations:
-  `StoreBackedDeduplicationIndex` (RocksDB cf_dedup, when connected to Onde Store) and
-  `EmbeddedDeduplicationIndex` (standalone embedded RocksDB, SDK-only deployments).
-* The annotations remain useful for IDE tooling and for callers using the SDK without the
-  pro-tier runtime; the ordering / aggregation behaviour activates when the pro-tier runtime
-  is on the classpath.
+**`@OndeProducer` (D47.1, prompt 09.11).** `OndeRuntime.invokeProducer(producerId, shardId,
+schemaHash, payload)` is the entry point. The runtime's internal `ProducerInvoker` reads the
+current chain head from the configured `ChainHeadStore`, builds the canonical preimage per
+§3.3 with the developer's payload, computes the hash, signs with `EventSigner`, atomically
+CAS-swaps the head, then hands the encoded event to a pluggable `EventSink` (Onde Store via
+gRPC, local Chronicle Queue, or test fixture). `ProducerInvoker` is DISTINCT from
+`AggregationProducerProcessor` (D44.6) — single-event-per-call, no joins, no idempotency
+token derivation. Concurrent producers race on the head CAS; the invoker retries up to 256
+times with `Thread.yield()` between attempts. Phase 8 of 09.11 ships a byte-identity test
+that proves the runtime is a thin wrapper over `HashComputer`, never a parallel
+implementation.
+
+**`@OndeConsumer` (D47.2, prompt 09.11).** `ConsumerDispatcher` (extended from 09.08)
+routes events from the source log to the developer's method according to the declared
+`Ordering` mode:
+
+* `Ordering.CHAIN` (default) — direct delivery in arrival order; bypasses the reorder
+  buffer.
+* `Ordering.CAUSAL` — events with unmet `intended_after` predecessors park in
+  `ReorderBuffer` (D44.2), then release in causal order. Default
+  `AnomalyEmittingEvictionPolicy` emits `anomaly.predecessor_missing` on TTL expiry.
+* `Ordering.AGGREGATION` — handled by `AggregationProducerProcessor`, not the dispatcher.
+
+The dispatcher additionally wires `ConsumerCheckpointer` (D47.3) — each successful
+delivery records a checkpoint so consumer position survives restart — and an error reporter
+that emits `consumer.error` lifecycle events when the developer's method throws (Phase 7 of
+09.11; payload schema in `onde-protocol`).
+
+**`@OndeAggregationProducer` (D44.6 / v3.0.2).** Runtime auto-injects `intended_after` from
+the consumed input hashes, derives the deterministic idempotency token via
+`IdempotencyTokenDeriver` (D44.3: SHA-256 over lex-sorted concatenation), and writes the
+output event through the producer's dedup-aware pathway. `DeduplicationIndex` (D44.4) ships
+in two implementations: `StoreBackedDeduplicationIndex` (RocksDB cf_dedup, when connected to
+Onde Store) and `EmbeddedDeduplicationIndex` (standalone embedded RocksDB, SDK-only).
+
+**Persistence interfaces in `onde-sdk-java-core` (D47.3).** `ChainHeadStore` and
+`ConsumerCheckpointer` interfaces live in core (Apache 2.0) — the cycle-break that mirrors
+09.08's `DeduplicationIndex` placement (D44.4). Two implementations of each ship at v0.1.0:
+Store-backed (`onde-store`, adapts the existing `cf_heads` and a new `cf_consumer_state` CF)
+and embedded (`onde-sdk-java-pro`, RocksDB `OptimisticTransactionDB` per producer/consumer).
+
+**Discovery (D47.5).** `ReflectiveAnnotationScanner` walks classes at runtime via
+`java.lang.reflect`. Spring Boot apps wire it through `OndeAnnotationRegistrar` in a small
+`@Configuration` class (the full multi-module starter is a v0.2.0 follow-up per D47.4
+deviation — keeps the v0.1.0 surface free of Spring transitive deps). GraalVM native-image
+applications can pre-generate a manifest at compile time via the optional annotation
+processor module (D47.5).
 
 ### §6.3 Canonical serialisation
 
@@ -1501,6 +1536,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7) | §6.2, §9.2, §9.3 |
 | D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
 | D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
+| D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB), Spring Boot integration via `OndeAnnotationRegistrar` helper (D47.4 deviation — full starter post-v0.1.0), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1636,6 +1672,40 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.4 → v3.0.5 (2026-05-08)**
+
+Patch increment shipping the annotation runtime per D47 (prompt 09.11). Resolves M1
+contradiction in pre-09.11 §6.2 prose ("annotations are declarative markers" — they're
+not; they drive a real runtime). The `@OndeAggregationProducer` runtime shipped in 09.08
+(D44.6); 09.11 ships the matching `@OndeProducer` and (extended) `@OndeConsumer` runtimes
+plus the persistence-interface substrate they need.
+
+Two architectural calls land in 09.11 over the original draft:
+
+1. **Cycle-break for persistence interfaces** (D47.3). `ChainHeadStore` and
+   `ConsumerCheckpointer` live in `onde-sdk-java-core` (Apache 2.0), not pro — mirrors
+   09.08's `DeduplicationIndex` deviation (D44.4) for the same reason: onde-store hosts
+   Store-backed implementations and depends on core; onde-sdk-java-pro depends on onde-store.
+2. **Embedded impls use RocksDB**, not MapDB, consistent with 09.08's
+   `EmbeddedDeduplicationIndex`.
+
+Phase 8 of 09.11 ships an `AnnotationVsDirectApiByteIdentityTest` proving the runtime is a
+thin wrapper over `HashComputer` — the annotation path produces byte-identical chain hashes
+to the direct-API path for the same envelope inputs.
+
+- **§6.2** — fully rewritten: the annotation runtime sections now document the
+  `@OndeProducer` runtime (`OndeRuntime.invokeProducer` → `ProducerInvoker`), the extended
+  `ConsumerDispatcher` (D47.2: ConsumerCheckpointer + error reporter), and the persistence-
+  interface placement in core. M1 contradiction resolved.
+- **Appendix B** — D47 row added enumerating sub-decisions D47.1–D47.6.
+- **Appendix D** — this entry.
+
+Validation evidence: 120/120 onde-protocol tests pass (incl. 8 new RuntimeLifecycleCodec
+tests for `ProducerRegistered` + `ConsumerError`); 96/96 onde-sdk-java-pro tests pass
+(was 65 before 09.11; +31 new across embedded persistence, OndeRuntime, ConsumerDispatcher
+extensions, ReflectiveAnnotationScanner, OndeAnnotationRegistrar, and the byte-identity
+test); store-server suite continues at 381/381.
 
 **v3.0.3 → v3.0.4 (2026-05-08)**
 
