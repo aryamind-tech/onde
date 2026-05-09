@@ -1438,14 +1438,21 @@ segment max, configurable). Whichever fires first rotates.
 days, which is what regulated customers' audit processes assume. Size-based
 secondary prevents unbounded segments during traffic spikes.
 
-### D43.2 — Leaf source for non-empty merkle_paths (REVISED 2026-05-08, R3 lock)
+### D43.2 — Leaf source for non-empty merkle_paths (REVISED 2026-05-09, R3 lock + boundary-event clarification)
 
 **Decision.** When `merkle_paths[i-1]` is non-empty, it carries a
-within-segment Merkle inclusion proof for a specific event hash inside
-segment `i-1`. The leaf hash is the event hash being verified (provided by
-the caller of the verifier — typically the event referenced in
-`subject.from_hash` or `subject.to_hash`). The sibling path reconstructs
-to `anchors[i-1]`, which equals `segment_root[i-1]`.
+within-segment Merkle inclusion proof for the **boundary event** of segment
+`i-1`. The boundary event for segment N is the event whose append triggered
+rotation, equivalently the **last leaf** in segment N's tree
+(`leafIndex = leafCount[N] - 1`). For segment 0, all leaves are regular
+events. For segments 1+, leaf 0 is the `SegmentRotation` lifecycle event
+and leaves 1..leafCount-1 are regular events; the boundary is at
+`leafCount-1` in both cases (uniform formula, see Issue 4 confirmation
+2026-05-09).
+
+The leaf hash is conveyed inside the wire-format path itself — see D43.8
+for the encoding. The sibling path reconstructs to `anchors[i-1]`, which
+equals `segment_root[i-1]`.
 
 `anchors[i]` for `i ≥ 1` remains `segment_root[i]` — unchanged from
 single-segment behaviour. D43.5 compatibility holds: every existing valid
@@ -1454,18 +1461,20 @@ fixture continues to verify.
 * **Single-segment full-audit case:** `merkle_paths = [empty]`; verifier
   SKIPs reconstruction and trusts the proof signature. This matches existing
   OWP §8.1 Vector A canonical encoding.
-* **Multi-segment case:** `merkle_paths[i-1]` is non-empty when the verifier
-  needs to confirm a specific event was included in segment `i-1`'s tree.
-  The path is encoded per OWP §5.2 (33-byte steps). Empty paths remain
-  valid for segments where no specific-event proof is needed.
+* **Multi-segment case:** `merkle_paths[i-1]` is non-empty and contains
+  the boundary-event leaf hash followed by the sibling path. See D43.8 for
+  the wire-format encoding.
 
-**Rationale.** Preserves the existing anchor encoding. Reuses OWP §5.2
-sibling-path format verbatim. Single-segment fixtures continue to verify
-byte-for-byte. The non-empty-path branch becomes a real proof of inclusion
-rather than a meta-tree construction. The original D43.2 wording was wrong
-(it implied `anchors[i] = sortedHash(segment_root[i-1], segment_root[i])`
-which would have broken every existing fixture); the R3 wording above is
-the locked intent (per spec author 2026-05-08, finding F-6 RESOLVED).
+**Rationale.** Preserves the existing anchor encoding. Single-segment
+fixtures continue to verify byte-for-byte. The non-empty-path branch
+becomes a real proof of inclusion rather than a meta-tree construction.
+The original D43.2 wording was wrong (it implied `anchors[i] =
+sortedHash(segment_root[i-1], segment_root[i])` which would have broken
+every existing fixture); the R3 wording is the locked intent (per spec
+author 2026-05-08, finding F-6 RESOLVED). The boundary-event language
+above replaces an earlier "last regular event" phrasing that left segment
+0 (no lifecycle leaf) ambiguous; the unified `leafCount - 1` formula is
+unambiguous and matches both cases.
 
 ### D43.3 — Sibling-path encoding
 
@@ -1534,6 +1543,97 @@ with `parent_hash` pointing to the previous segment's last user event
 rather than the lifecycle event that just landed. Documenting this
 invariant prevents future "simplification" of the throw-and-retry pattern
 that would re-introduce the orphan-event bug.
+
+**Promotion sequencing (F-8 / 2026-05-08).** Lifecycle emitter installation
+on a backup-promoted-to-primary precedes the `promoted` flag commit. Reverses
+the race window where a post-flag client write could reach a primary
+without an installed emitter. Implemented in
+`BackupNodeServiceImpl.promote()` — `enableLifecycleEmission()` runs
+BEFORE `promoted.set(true)`; replication-receive is quiescent by then
+(cluster coordinator declared the prior primary dead) so no follower-style
+emission can leak.
+
+---
+
+### D43.8 — Path encoding for non-empty merkle_paths (added 2026-05-09)
+
+**Decision.** Non-empty `merkle_paths[i-1]` entries are encoded as:
+
+```
+merkle_paths[i-1] = [32-byte leaf hash] [33-byte sibling step]*
+```
+
+where the leaf hash is the boundary event hash being audited within
+segment `i-1` (per D43.2 R3 + boundary-event clarification), and the
+sibling steps are the OWP §5.2 standard 33-byte encoding (1 position byte
++ 32 sibling hash).
+
+Empty `merkle_paths[i-1]` entries remain empty bytes (single-segment
+full-audit canonical encoding per OWP §8.1 Vector A unchanged).
+
+**Verifier behaviour.**
+* If path bytes are empty: SKIP reconstruction (existing single-segment
+  behaviour). Trust signature alone.
+* If path bytes are non-empty: parse first 32 bytes as leaf, remaining
+  bytes as 33-byte sibling steps. Reconstruct via `walk(leaf, steps)`,
+  compare against `anchors[i-1]` (= `segment_root[i-1]`). FAIL on mismatch.
+
+**Producer behaviour.**
+* For single-segment proofs: continue emitting empty bytes for
+  `merkle_paths[0]`. Existing 25-fixture corpus verifies byte-identical.
+* For multi-segment proofs: for each non-genesis anchor `i`, emit
+  `[boundary_event_hash || sibling_steps]` where boundary event = last
+  leaf of segment `i-1` (`leafIndex = leafCount[i-1] - 1`).
+
+**Rationale.**
+* Smallest wire-format delta — no proto schema change. The `bytes` field
+  on `ChainProof.merkle_paths` already accepts arbitrary content; the
+  spec change is the encoding inside those bytes.
+* Single-segment Vector A canonical encoding unchanged → D43.5
+  compatibility preserved.
+* Leaf semantically belongs WITH the path it seeds — verifier doesn't
+  need a sibling field on the proto.
+* OWP §5.2 update is localized: add a paragraph documenting the leaf
+  prefix.
+
+This corrects an oversight in the original D43.2 R3 wording, which locked
+the semantic ("within-segment inclusion proof") but did not specify how
+the leaf is conveyed to the verifier through the wire format. Surfaced
+during 09.06.5 Phase 3 reconnaissance (2026-05-09); resolved by spec
+author the same day.
+
+---
+
+### D43.9 — External Mode multi-segment scope (added 2026-05-09)
+
+**Decision.** v0.1.0 Onde Witness (External Mode, `ProofPipeline`) produces
+single-segment `.owp` files only. The proof model uses chain hashes as
+anchors, NOT segment roots.
+
+Multi-segment Merkle is Native Mode only (`NativeProofGenerator`) in v0.1.0.
+
+**Rationale.**
+* Witness wedge pilot (€15-30K, 1 week, 1 Kafka topic) doesn't need
+  multi-segment. Single-segment `.owp` files cover short ranges produced
+  during pilots.
+* Store wedge pilot (€50-100K) is the multi-segment use case.
+* Implementing multi-segment in External Mode requires Witness to maintain
+  per-segment Merkle trees over the streaming Kafka event source.
+  Substantial new code with no v0.1.0 customer pull.
+* External Mode multi-segment is post-MVP, customer-driven, consistent
+  with onde-witness's broader "post-MVP, customer-driven" framing in v3.0.
+
+**Trigger to revisit.** First paying Witness customer with sustained event
+rates producing chains long enough that single-segment `.owp` files become
+operationally awkward (estimated >500K events per proof file, equivalent
+to weeks of high-rate Kafka traffic).
+
+**Spec implication.** v3.0 §4 OWP File Format documents this asymmetry:
+"External Mode `.owp` files (produced by Onde Witness from Kafka or
+similar event sources) are always single-segment in v0.1.0; their anchors
+are chain hashes spanning the proof range. Native Mode `.owp` files
+(produced by Onde Store) MAY be multi-segment per D43; their anchors are
+per-segment Merkle roots."
 
 ---
 
