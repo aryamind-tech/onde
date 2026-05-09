@@ -2763,3 +2763,100 @@ via private channel:
 
 The Witness/Store private delivery package (per 07.02 / 08.01) optionally
 includes the starter jar for customers who want Spring Boot integration.
+
+## D-CC — Cross-implementation verifier conformance (prompt 09.02.1, added 2026-05-09)
+
+D-CC closes the validation-gate cross-impl item before 09.07 by making
+the WASM verifier a third participant in the Java↔Python conformance
+harness that 09.06 + 09.06.5 shipped. All four sub-decisions land in a
+single prompt (09.02.1) and span `onde-verify-wasm` (Apache 2.0),
+`onde-verify-python` (Apache 2.0, fixture host), `onde-verify`
+(Apache 2.0, customer-facing trust statement), and the meta-repo CI.
+
+### D-CC1 — Three-way conformance, not pairwise
+
+**Decision.** All three verifier implementations (Java CLI, Python
+reference verifier, Rust→WASM verifier under Node.js) run against the
+same 28-fixture corpus in `onde-verify-python/tests/corpus/{valid,
+tampered}/`. The invariant asserted by CI is byte-identical PASS/FAIL
+on every fixture.
+
+**Rationale.** Pairwise conformance (Java↔Python, Java↔WASM
+separately) can hide bugs that affect two verifiers identically.
+Three-way agreement is the actual correctness invariant: the
+spec is unambiguous iff three independent implementations produce
+identical outputs on identical inputs. One unified failure mode is
+also easier to triage than three separate test suites.
+
+**Mechanism.** Each verifier runs in its own CI job; each emits the
+same canonical PASS/FAIL + first-failure-attribution shape, which
+the harness compares against `corpus/expected.json`. Divergence is a
+build failure with attribution: which verifier disagreed, which
+fixture, which dimension (verdict / attribution).
+
+### D-CC2 — Fixture corpus stays in onde-verify-python
+
+**Decision.** The 28-fixture corpus lives in
+`onde-verify-python/tests/corpus/{valid,tampered}/`. Other verifiers
+resolve the path either by checking out onde-verify-python at a known
+sibling location during CI, or by reading the `ONDE_FIXTURES_DIR`
+environment variable at runtime.
+
+**Rationale.** The Java↔Python harness already establishes
+onde-verify-python as the corpus owner (per 09.06 / 09.06.5).
+Duplicating fixtures across repos creates drift risk; one source of
+truth with path-resolution mechanisms in the consumers preserves the
+invariant that the corpus IS the spec's executable form.
+
+**Mechanism.** The WASM Node.js conformance wrapper
+(`tests/conformance/conformance.js`) defaults to
+`../../../onde-verify-python/tests/corpus`, falls back to
+`ONDE_FIXTURES_DIR` env var, and reads the canonical
+`expected.json` keyed by fixture basename.
+
+### D-CC3 — WASM verifier runs via Node.js, not browser
+
+**Decision.** CI conformance for the WASM verifier targets Node.js
+(`wasm-pack build --target nodejs`), not a headless browser harness.
+
+**Rationale.** Browser-based WASM testing requires Playwright /
+Puppeteer / similar — adds CI complexity, install size, and
+flakiness. The compiled `.wasm` binary that runs under Node.js is
+byte-identical to the one that runs in browsers (only the JS
+trampolines differ); if Node.js says PASS on a fixture, browser will
+say PASS on the same fixture. Browser smoke testing is a manual
+release-time check, not a per-commit gate.
+
+**Mechanism.** `wasm-pack build --target nodejs --out-dir
+tests/conformance/pkg-node` produces a Node.js-callable module. The
+Node.js wrapper requires that module and invokes `verify_owp(bytes)`
+on each fixture. The existing `--target web` build under `pkg/`
+remains the artefact deployed to `verify.aryamind.ma`; the
+`tests/conformance/pkg-node/` directory is gitignored CI-only.
+
+### D-CC4 — Customer-facing cross-compat statement in onde-verify README
+
+**Decision.** The byte-identical guarantee is documented in
+`onde-verify/README.md` as a "Cross-implementation compatibility"
+section, placed after the Quickstart and before the detailed CLI /
+API documentation. Customer-facing prose:
+
+> Onde ships three independent verifier implementations (Java CLI +
+> library, Python reference, Rust→WASM for browser + Node.js). All
+> three MUST produce byte-for-byte identical PASS/FAIL outcomes on
+> identical `.owp` inputs. Divergence is a release-blocking spec
+> ambiguity, enforced via shared fixture corpus in CI on every
+> commit.
+
+**Rationale.** Open verification is the headline trust commitment of
+the Onde architecture (§1.3, §2.2). "Three independent
+implementations all provably equivalent" is the strongest concrete
+manifestation of that commitment — stronger than "the source is
+open" because it forecloses the implementation-correctness
+escape hatch. Customers and regulators reading the README should
+see this trust framing before the API surface.
+
+**Mechanism.** Single section in `onde-verify/README.md` with a link
+to the CI workflow that enforces the invariant. The corresponding
+spec patch (§7 Onde Verify, new §7.7 subsection) carries the same
+substance for the canonical document.
