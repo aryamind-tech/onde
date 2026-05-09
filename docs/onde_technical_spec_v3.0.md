@@ -1,7 +1,7 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.5  
-**Date:** 2026-05-08  
+**Version:** v3.0.6  
+**Date:** 2026-05-09  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
 **License:** CC-BY-4.0 (prose) + Apache 2.0 (code samples)  
@@ -810,11 +810,13 @@ Store-backed (`onde-store`, adapts the existing `cf_heads` and a new `cf_consume
 and embedded (`onde-sdk-java-pro`, RocksDB `OptimisticTransactionDB` per producer/consumer).
 
 **Discovery (D47.5).** `ReflectiveAnnotationScanner` walks classes at runtime via
-`java.lang.reflect`. Spring Boot apps wire it through `OndeAnnotationRegistrar` in a small
-`@Configuration` class (the full multi-module starter is a v0.2.0 follow-up per D47.4
-deviation — keeps the v0.1.0 surface free of Spring transitive deps). GraalVM native-image
-applications can pre-generate a manifest at compile time via the optional annotation
-processor module (D47.5).
+`java.lang.reflect`. Spring Boot 3.x apps install the
+`io.onde:onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised /
+v3.0.6); the starter ships an `OndeAutoConfiguration` plus an `OndeBeanPostProcessor`
+that auto-discovers every annotated bean and registers it through
+`OndeAnnotationRegistrar`. Non-Spring apps wire the registrar directly. GraalVM
+native-image applications can pre-generate a manifest at compile time via the optional
+annotation processor module (D47.5).
 
 ### §6.3 Canonical serialisation
 
@@ -1353,7 +1355,8 @@ Three rules locked in `STRATEGY_DECISIONS.md` §S10:
   published to `hub.docker.com`. The WASM verifier site is the public verifier delivery
   channel; the standalone Java verifier publishes to Maven Central + GitHub Releases.
 - **No Maven Central for commercial modules.** The proprietary `io.onde:store-server`,
-  `io.onde:onde-cli`, `io.onde:onde-sdk-java-pro`, `io.onde:witness-server`, and
+  `io.onde:onde-cli`, `io.onde:onde-sdk-java-pro`,
+  `io.onde:onde-sdk-java-pro-spring-boot-starter`, `io.onde:witness-server`, and
   `io.onde.adapters:adapters-*` artefacts are NOT published to Maven Central.
 - **No public-tier free download of commercial modules.** The commercial repos exist on
   GitHub for SCM, audit, and reference under NDA — never as a binary delivery channel.
@@ -1537,7 +1540,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7) | §6.2, §9.2, §9.3 |
 | D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
 | D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
-| D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB), Spring Boot integration via `OndeAnnotationRegistrar` helper (D47.4 deviation — full starter post-v0.1.0), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
+| D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1673,6 +1676,43 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.5 → v3.0.6 (2026-05-09)**
+
+Patch increment shipping the Spring Boot starter as a separate sibling repository per
+D47.4 revised (prompt 09.11.0a). Replaces the deviation-3 documentation-only approach
+shipped in 09.11 — the deferred-to-v0.1.1 framing is no longer needed.
+
+The new repository `aryamind-tech/onde-sdk-java-pro-spring-boot-starter` ships the
+Maven coordinate `io.onde:onde-sdk-java-pro-spring-boot-starter`. It provides
+`OndeAutoConfiguration` (Spring Boot 3.x `@AutoConfiguration`), `OndeProperties` bound
+under prefix `onde.*`, an `OndeBeanPostProcessor` that auto-discovers
+`@OndeProducer` / `@OndeConsumer` / `@OndeAggregationProducer` beans through the
+existing `OndeAnnotationRegistrar`, and an optional `OndeMetricsActuatorEndpoint`
+exposed at `/actuator/onde` when Spring Boot Actuator is on the classpath.
+
+Three rationales for the separate-repo placement (D47.4 revised, sub-decisions
+D47.4.1–D47.4.4):
+
+1. License-boundary cleanliness — proprietary starter, proprietary pro, Apache 2.0
+   core, no ambiguity in the dependency graph.
+2. Optional Spring dependency hygiene — non-Spring users of `onde-sdk-java-pro` never
+   see Spring transitively.
+3. Independent versioning — Spring Boot has a well-known compatibility matrix;
+   independent release cadence keeps the starter free to ship 3.x and 4.x variants
+   without dragging the pro module.
+
+- **§6.2** — D47.5 paragraph updated: Spring Boot apps install the new starter; the
+  manual `@Configuration` recipe is no longer the recommended path.
+- **§10.3** — added `io.onde:onde-sdk-java-pro-spring-boot-starter` to the explicit
+  no-Maven-Central proprietary list.
+- **Appendix A** — new repository row added for
+  `aryamind-tech/onde-sdk-java-pro-spring-boot-starter`.
+- **Appendix B** — D47 row updated to reflect D47.4 revised.
+- **Appendix D** — this entry.
+
+Findings closure: 09.11 deviation 3 marked RESOLVED in
+`onde-verify-python/findings.md`.
 
 **v3.0.4 → v3.0.5 (2026-05-08)**
 
