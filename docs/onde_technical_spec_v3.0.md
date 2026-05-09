@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.6.1  
+**Version:** v3.0.7  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -974,6 +974,62 @@ verification, signature verification) lands in prompt 09.06.
 
 Customer-facing Python and Go SDKs are post-MVP per §13.5.
 
+### §7.7 Cross-implementation conformance (three-way harness)
+
+Onde ships three independent verifier implementations: the Java verifier (§7.1, §7.2),
+the Python reference verifier (§7.6), and the Rust→WASM verifier (§7.3). All three MUST
+produce **byte-for-byte identical PASS/FAIL outcomes** on identical `.owp` inputs. This
+is the spec's deterministic-output guarantee made executable: divergence between
+implementations on any fixture indicates a spec ambiguity that two implementers resolved
+differently — treated as a critical bug in this specification or in `OWP_SPECIFICATION.md`,
+not as a "fix one verifier" patch.
+
+**Shared fixture corpus.** A single corpus of 28 fixtures (9 valid + 19 tampered) lives
+in `onde-verify-python/tests/corpus/{valid,tampered}/` (per D-CC2). Each fixture has a
+canonical expected outcome in `corpus/expected.json` keyed by basename, recording the
+verdict (`PASS` / `FAIL`), the first-failure step ID (Python-side 16-step granularity,
+mapped onto the Java/WASM 6-axis granularity at comparison time per
+`tools/run_cross_impl.py`'s `PY_STEP_TO_JAVA_AXIS` table), and the failure attribution
+string. The corpus IS the executable form of this spec's verification semantics —
+adding a new tampering pattern means adding a fixture, which forces all three verifiers
+to handle it identically.
+
+**Three-way agreement (D-CC1).** Three CI jobs assert conformance independently:
+
+1. Java verifier — `onde-verify-python/.github/workflows/cross-impl-harness.yml` runs
+   `tools/run_cross_impl.py` (Java CLI vs Python verifier on the same fixtures).
+2. Python verifier — same workflow as (1); the harness exercises both sides.
+3. WASM verifier — `onde-verify-wasm/.github/workflows/wasm-conformance.yml` runs
+   `tests/conformance/conformance.js` (WASM Node.js bundle vs `expected.json` on the
+   same fixtures).
+
+If any of the three jobs reds, the corresponding implementation has diverged from the
+expected outcome on at least one fixture; the divergence is investigated and resolved
+by patching the spec OR the implementation, never by editing `expected.json`.
+
+**Node.js target for WASM (D-CC3).** The WASM verifier runs in CI via `wasm-pack build
+--target nodejs`, not a headless browser harness. The compiled `.wasm` artefact is
+byte-identical between the `--target web` build deployed to `verify.aryamind.ma` and
+the `--target nodejs` build used in CI; only the JavaScript trampolines differ.
+Browser-end smoke is a manual release-time check.
+
+**Verifier output shape.** All three implementations emit the same canonical
+PASS/FAIL + per-axis-check record (per §7.4). The WASM verifier's `verify_owp(bytes)`
+returns the JS-shaped equivalent of the Java verifier's `VerificationReport`; the
+Python verifier's `verify(bytes)` returns a `VerificationTrace` whose `verdict` and
+`first_failure` fields project onto the same canonical shape. Attribution strings
+are normalised at comparison time (lowercase, common-prefix stripping per
+`run_cross_impl.py`) to absorb superficial differences (`alg` vs `header.alg`) while
+catching genuine divergence.
+
+**Customer-facing trust framing.** The byte-identical guarantee is restated in
+customer-facing language at the top of `onde-verify/README.md` per D-CC4. Independent
+verification means independent verifier implementations all provably equivalent — a
+stronger trust commitment than "the source is open" alone, because it forecloses the
+implementation-correctness escape hatch.
+
+See `SPEC_DECISIONS.md` D-CC1 through D-CC4 for the architectural framing.
+
 ---
 
 ## §8 Onde Witness (proprietary, commercial)
@@ -1549,6 +1605,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
 | D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
 | D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB; D47.3 amended in v3.0.6.1 / prompt 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method, closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
+| D-CC | Three-way verifier conformance (Java + Python + WASM) on shared 28-fixture corpus (D-CC1), corpus stays in onde-verify-python (D-CC2), WASM runs via Node.js target not browser (D-CC3), customer-facing byte-identical guarantee in onde-verify README (D-CC4). Closes 09.02.1 / closes the validation-gate cross-impl item before 09.07. | §7.7 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1684,6 +1741,43 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.6.1 → v3.0.7 (2026-05-10)**
+
+Patch increment shipping the WASM third leg of the cross-implementation conformance
+harness per D-CC1..D-CC4 (prompt 09.02.1). Closes the validation-gate cross-impl
+item before 09.07. The Java↔Python harness was already in place since 09.06 / 09.06.5
+(28/28 full agreement on the shared corpus); 09.02.1 makes it three-way by adding the
+WASM verifier as a third participant.
+
+Substantive work split across three repos:
+
+- **onde-verify-wasm** — new `tests/conformance/conformance.js` Node.js wrapper
+  (D-CC1, D-CC2, D-CC3) consuming `wasm-pack build --target nodejs --features wasm`
+  output and asserting byte-identical PASS/FAIL against the shared
+  `onde-verify-python/tests/corpus/expected.json`. New
+  `.github/workflows/wasm-conformance.yml` runs the harness on every push + PR. The
+  Phase-2 first-run revealed three multi-segment fixtures (V07/V08/V09) where the
+  WASM verifier diverged at `merkle_inclusion / ChainProof.merkle_paths[0]` — the
+  WASM verifier predated D43.8 (OWP_SPECIFICATION v1.0.2 leaf-prefix path encoding,
+  shipped in 09.06.5). Phase 3 ports the Java leaf-prefix logic 1:1 from
+  `OwpVerifier.java:200..266` into `src/verifier.rs`; conformance is now 28/28.
+- **onde-verify** — `README.md` carries a customer-facing "Cross-implementation
+  compatibility" section (D-CC4) placed after Quickstart, ahead of the API surface,
+  documenting the byte-identical guarantee and linking to the two CI workflows that
+  enforce it.
+- **onde-verify-python** — no source changes; `findings.md` updated to mark 09.02
+  fully RESOLVED (was PARTIAL pending the WASM third leg).
+
+- **§7.7** — new subsection documenting the three-way conformance invariant, the
+  shared fixture corpus, the three CI jobs, the Node.js target choice for WASM, the
+  canonical verifier output shape, and the customer-facing trust framing. References
+  D-CC1..D-CC4 throughout.
+- **Appendix B** — D-CC row added.
+- **Appendix D** — this entry.
+
+Findings closure: 09.02 marked fully RESOLVED in
+`onde-verify-python/findings.md` (was PARTIAL).
 
 **v3.0.6 → v3.0.6.1 (2026-05-10)**
 
