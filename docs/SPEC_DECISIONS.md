@@ -2668,3 +2668,98 @@ native-image case where reflection is a configuration burden.
 **INTERNAL** in `onde-store`:
 * `io.onde.store.internal.persistence.StoreBackedChainHeadStore`
 * `io.onde.store.internal.persistence.StoreBackedConsumerCheckpointer`
+
+#### D47.4 (revised) — Spring Boot starter as a separate sibling repository (09.11.0a)
+
+**Decision.** D47.4 was originally drafted in 09.11 v3 as "starter as a
+separate Maven module under `onde-sdk-java-pro`". 09.11 deviated to ship
+`OndeAnnotationRegistrar` in pro itself with documentation-only Spring
+integration (deviation 3, deferring the full starter to v0.1.1). Prompt
+09.11.0a closes the deviation by shipping the originally-specified
+starter as a **sibling repository** rather than a sibling module:
+
+* New repo: `aryamind-tech/onde-sdk-java-pro-spring-boot-starter`
+* Maven coordinate: `io.onde:onde-sdk-java-pro-spring-boot-starter`
+  (private channel per §10.3 — no Maven Central)
+* License: proprietary commercial (matches `onde-sdk-java-pro`)
+
+**Supersedes the deviation-3 documentation-only approach shipped in
+09.11.** The deferred-to-v0.1.1 framing in earlier prompts is no longer
+needed — the starter exists at v0.1.0.
+
+**Why a separate repository (not a sibling module of onde-sdk-java-pro):**
+
+1. **License-boundary cleanliness.** The starter is proprietary; the SDK
+   core is Apache 2.0; the SDK pro is proprietary. A separate repo keeps
+   the dependency graph readable — there is no ambiguity about what's
+   open and what's commercial.
+2. **Optional Spring dependency hygiene.** Putting the starter in a
+   sibling module of `onde-sdk-java-pro` would force Spring Boot
+   classpath presence (or `optional` scoping) on every consumer of
+   `onde-sdk-java-pro`. Separate repo means non-Spring users of pro
+   never see Spring transitively.
+3. **Independent versioning.** Spring Boot has a well-known compatibility
+   matrix; the starter may need to ship 3.x and 4.x variants in the
+   future. Pinning that to `onde-sdk-java-pro` versioning would be
+   artificial. Separate repo enables independent release cadence.
+
+##### D47.4.1 — Auto-configuration contract
+
+`OndeAutoConfiguration` (Spring Boot 3.x `@AutoConfiguration` style) wires:
+
+* `OndeRuntime` bean built from `OndeProperties` (signing key, head store,
+  consumer checkpointer, sink).
+* `OndeAnnotationRegistrar` bean wrapping the runtime.
+* `OndeBeanPostProcessor` that scans every Spring bean for `@OndeProducer`,
+  `@OndeConsumer`, `@OndeAggregationProducer` annotations and registers
+  them through the registrar — Spring-native auto-detection.
+* `OndeMetricsActuatorEndpoint` (only when Spring Boot Actuator is on the
+  classpath) exposing `OndeMetrics` snapshots at `/actuator/onde`.
+
+All beans are `@ConditionalOnMissingBean` so applications can override
+any of them.
+
+##### D47.4.2 — Configuration properties
+
+`OndeProperties` (record, prefix `onde.*`):
+
+```yaml
+onde:
+  signing:
+    type: software             # "software" | "pkcs11"
+    key-path: /var/onde/producer-key.pem
+  store:
+    mode: embedded             # "embedded" | "store"
+    embedded-data-dir: /var/onde/data
+  consumer:
+    reorder-buffer-ttl: PT5M
+  runtime-mode: REFLECTION     # REFLECTION | ANNOTATION_PROCESSING
+```
+
+Property prefix `onde.*` matches what was originally specified in the
+v3 D47.4 draft.
+
+##### D47.4.3 — License boundary preserved
+
+The starter is proprietary. It depends on:
+
+* `ma.aryamind.onde:onde-sdk-java-core` (Apache 2.0) — for annotations
+* `io.onde:onde-sdk-java-pro` (proprietary) — for runtime
+* `org.springframework.boot:spring-boot-autoconfigure`
+* `org.springframework.boot:spring-boot-actuator` (optional)
+
+The starter does NOT introduce new public types in `io.onde.sdk.pro.*`;
+it adds types in `io.onde.sdk.pro.spring.*` which is a starter-specific
+package.
+
+##### D47.4.4 — Distribution
+
+Per §10.3 (no Maven Central for commercial modules), the starter ships
+via private channel:
+
+* Customer's private Maven repository (Nexus, Artifactory, GitHub
+  Packages with auth)
+* Or signed jar in customer's delivery package
+
+The Witness/Store private delivery package (per 07.02 / 08.01) optionally
+includes the starter jar for customers who want Spring Boot integration.

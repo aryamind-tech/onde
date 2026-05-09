@@ -1507,6 +1507,7 @@ the spec self-contained:
 | onde-cli | `aryamind-tech/onde-cli` | `io.onde:onde-cli` (private channel) |
 | onde-adapters | `aryamind-tech/onde-adapters` | `io.onde.adapters:adapters-*` (private channel) |
 | onde-sdk-java-pro | `aryamind-tech/onde-sdk-java-pro` | `io.onde:onde-sdk-java-pro` (private channel) |
+| onde-sdk-java-pro-spring-boot-starter | `aryamind-tech/onde-sdk-java-pro-spring-boot-starter` | `io.onde:onde-sdk-java-pro-spring-boot-starter` (private channel) |
 | onde-connect | `aryamind-tech/onde-connect` | (placeholder; post-MVP) |
 | onde-contracts | `aryamind-tech/onde-contracts` | (placeholder; post-MVP) |
 | onde (meta) | `aryamind-tech/onde` | (docs only) |
