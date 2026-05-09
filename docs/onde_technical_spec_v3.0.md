@@ -1,7 +1,7 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.2  
-**Date:** 2026-05-09  
+**Version:** v3.0.3  
+**Date:** 2026-05-08  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
 **License:** CC-BY-4.0 (prose) + Apache 2.0 (code samples)  
@@ -1080,7 +1080,7 @@ public types so customers can wire dashboards and alerts to them.
 #### Public API surface
 
 Per D6 / D41 (PO.03), the public API is `io.onde.store.*` excluding `io.onde.store.internal.*`.
-36 PUBLIC API types; 44 INTERNAL implementation types. The full classification is in
+38 PUBLIC API types; 47 INTERNAL implementation types. The full classification is in
 `onde-store/docs/api-classification-FINAL.md`.
 
 Three narrow interfaces keep public method signatures clean of internal types:
@@ -1091,6 +1091,32 @@ Three narrow interfaces keep public method signatures clean of internal types:
   `OndeNodeServer.multiBackup()`.
 - `io.onde.store.codec.OndeEventProtoCodec` — wire-encoding utility for `OndeEvent`,
   callable from public types without crossing into internal packages.
+
+#### Embedded query API (D45 / 09.09)
+
+Native Mode ships an embedded query index at v0.1.0: `io.onde.store.query.QueryBuilder`
+(fluent filter builder) returns `io.onde.store.query.QueryResult` (immutable list of
+primary-event hashes plus a `QueryFilter` discriminator). Three filter primitives ship at
+v0.1.0, each backed by a RocksDB column family (D45.1):
+
+- `eventType(String)` + `fromHlc/toHlc(long)` — backed by `cf_type_time`.
+- `schemaHash(byte[32])` + `fromHlc/toHlc(long)` — backed by `cf_schema`.
+- `fromSeq/toSeq(long)` — backed by `cf_seq`.
+
+The index is a per-producer RocksDB sidecar in `<data-dir>/<producer>/index/`. Index
+entries are themselves Onde events on a reserved `index/{producer_id}` chain (D45.2), so
+the index is reproducible from chain replay (D45.5) when RocksDB state is missing or
+corrupted. Index writes are synchronous with primary chain appends (D45.6 LOCKED).
+Implementation under `io.onde.store.internal.index.*` (`IndexManager`, `RocksDbIndex`)
+per D45.7.
+
+The builder API is **additive-extensible** (D45.4): future v0.2.0+ filter methods (e.g.
+`producerKeyFingerprint`, `correlationId`, `payloadHash`) will land as new builder methods
++ new column families, never as breaking changes to existing callers. v0.1.0 enforces
+mutually-exclusive filter primitives — a single `QueryBuilder` execute combines exactly
+one of `{eventType+time, schemaHash+time, seq range}`. `onde query` CLI exposes the same
+filters offline against a producer's RocksDB index (single-process invariant; producer
+must be offline).
 
 Customer code MUST NOT import from `io.onde.store.internal.*`. The internal classes are
 public Java types (the `internal` is a *naming convention*, not a Java-language restriction)
@@ -1387,7 +1413,7 @@ specific trigger applies.
 | §13.4 Postgres CDC adapter (and other Witness inputs) | Kafka is the only adapter at v0.1.0. Postgres CDC, S3 polling, webhooks are designed but not shipped. | Customer-driven, per-adapter (e.g., first paying Witness customer running Postgres). | `onde-adapters/adapters-postgres-cdc` (placeholder). |
 | §13.5 Python/Go SDKs as products | Python verifier is a validation-gate test artefact, NOT a customer SDK. | First paying customer with non-Java producer requirement. | `onde-verify-python` (test only). |
 | §13.6 Verifiable read replicas + native S3 tiering | v2.3 §T20 detailed protocol (~120 lines). Architecture is designed but not shipped. | First paying Store customer with a multi-TB chain that needs cold-tier S3 + read replicas. | v2.3 §T20 design; future post-MVP design doc. |
-| §13.7 Event query index (former §T9) | v2.3 §T9 query API. Architecturally clean but not built. | Customer-driven (first customer who needs server-side filtering of large chains). | v2.3 §T9 design. |
+| §13.7 ~~Event query index (former §T9)~~ — **SHIPPED in v3.0.3 (D45 / 09.09).** Embedded RocksDB query index ships at v0.1.0 with three filter primitives (eventType+time, schemaHash+time, seq range), public `QueryBuilder`/`QueryResult` API, and `onde query` CLI subcommand. Additive-extensible per D45.4 — future filters land as new builder methods + new column families without breaking existing callers. | n/a (shipped) | n/a (shipped) | D45 in `SPEC_DECISIONS.md`; `onde-store/store-server/src/main/java/io/onde/store/query/`. |
 | §13.8 AutoPartition mode (former §T21) | v2.3 §T21 dynamic consumer scaling. | Customer-driven (first customer with consumer scale-out requirement that the manual-partition contract doesn't satisfy). | v2.3 §T21 design. |
 | §13.9 ~~Aggregation runtime~~ — **SHIPPED in v3.0.2 (D44 / 09.08).** Both annotation contract (in `onde-sdk-java-core`) and runtime (in `onde-sdk-java-pro`) ship at v0.1.0 with two `DeduplicationIndex` implementations (Store-backed + Embedded). T13 CRDT gossip layer remains out of scope; deferred to a future customer-driven prompt. | n/a (shipped) | n/a (shipped) | D44 in `SPEC_DECISIONS.md`; `onde-sdk-java-pro/src/main/java/io/onde/sdk/pro/aggregation/`. |
 | §13.10 Node-to-node mTLS | `OndeNodeServer.start()` currently throws when `tlsEnabled=true` (the TLS guard predates wire-up). Event-level ECDSA cryptography is shipped (signing, verification, fingerprint binding); transport-layer mTLS for cluster communication is not. Production deployments rely on private-network or VPN isolation. | First paying Store customer with multi-node deployment requiring transport encryption (vs. relying on network-layer isolation). | v2.3 §T28 design; `onde-store/store-server/src/main/java/io/onde/store/internal/crypto/NodeIdentity.java`. |
@@ -1442,6 +1468,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D41 | Store public API vs internal classification | §9.1 |
 | D43 | Multi-segment Merkle architecture: rotation triggers (D43.1), within-segment anchor semantics (D43.2 R3), byte-identity preservation (D43.5), rotation seam atomicity (D43.6), leaf-prefix path encoding (D43.8), External Mode single-segment scope (D43.9) | §3.7, §4.2, §4.4 |
 | D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7) | §6.2, §9.2, §9.3 |
+| D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1577,6 +1604,32 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.2 → v3.0.3 (2026-05-08)**
+
+Patch increment shipping the embedded query index per D45 (prompt 09.09). Closes the
+v0.1.0 §13.7 "Event query index" deferral. Three filter primitives ship at v0.1.0
+(eventType+time, schemaHash+time, seq range), each backed by a per-producer RocksDB
+column family. Public `io.onde.store.query.{QueryBuilder, QueryResult}` API; `onde query`
+CLI subcommand for offline queries; internal implementation under
+`io.onde.store.internal.index.*`. The builder is additive-extensible (D45.4); future
+filter primitives land as new methods + new column families without breaking existing
+callers.
+
+- **§9.1** — added "Embedded query API (D45 / 09.09)" subsection documenting the three
+  filter primitives, per-producer RocksDB sidecar layout, index-as-chain replay
+  invariant, and additive-extensibility commitment. Public/internal type counts updated
+  from 36/44 to 38/47 to reflect `QueryBuilder`, `QueryResult`, `IndexManager`,
+  `RocksDbIndex`, `RocksDbIndexException`.
+- **§13.7** — line struck-through; event query index is now SHIPPED, no longer in the
+  out-of-MVP table.
+- **Appendix B** — D45 row added enumerating sub-decisions D45.1–D45.7.
+- **Appendix D** — this entry.
+
+Validation evidence: 96/96 onde-protocol tests pass (incl. IndexEntry codec
+determinism), 330/330 onde-store tests pass (incl. 1000-event corpus query correctness
+across all three filter primitives, restart-rebuild from chain replay), 28/28 onde-cli
+tests pass (incl. `onde query` end-to-end via real RocksDB).
 
 **v3.0.1 → v3.0.2 (2026-05-09)**
 
