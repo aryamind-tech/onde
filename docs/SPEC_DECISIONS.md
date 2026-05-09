@@ -2860,3 +2860,280 @@ see this trust framing before the API surface.
 to the CI workflow that enforces the invariant. The corresponding
 spec patch (§7 Onde Verify, new §7.7 subsection) carries the same
 substance for the canonical document.
+
+## D49 — Multi-party signing (prompt 09.13, added 2026-05-09)
+
+D49 extends the Onde event format with optional multi-party signing
+for events that require multiple producers' joint authorization. The
+new wire-format primitive lands in `onde-protocol` (Apache 2.0); the
+verifier extension in `onde-verify` (Apache 2.0); the multi-party
+signer API in `onde-sdk-java-core` (Apache 2.0); the annotation
+runtime extension in `onde-sdk-java-pro` (proprietary); the
+store-side handling in `onde-store` (proprietary). Cross-impl
+fixtures in `onde-verify-python` enforce wire conformance.
+
+The mode is opt-in. Events that don't request multi-party signing
+remain byte-identical to their single-signed v3.0.7 form (D43.5
+byte-identity commitment preserved end-to-end).
+
+### D49.1 — Multi-signature event semantics
+
+**Decision.** An event MAY be signed by multiple producers. When
+multi-signed:
+
+- The event has a `signers` list (ordered, canonical) carrying each
+  signer's `producer_key_fingerprint`.
+- The event has a `signatures` list (parallel-indexed) carrying
+  each signer's DER-encoded ECDSA signature.
+- Each signer signs the SAME canonical preimage (per §3.3 algorithm
+  extended with the multi-party fields per D49.3).
+- Verification requires ALL listed signatures to validate.
+
+Single-party events (current default) remain unchanged: one
+`producer_key_fingerprint`, one `producer_signature`, byte-identical
+wire format. Critical: D43.5-style byte-identity — no existing
+single-signed fixture changes its bytes.
+
+**Rationale.** Real-world workflows (board approvals, multi-party
+contracts, dual-control change management) require joint authority
+that a single ECDSA signature cannot model. Layering this in at the
+event level — rather than at an external "approval log" level —
+keeps the cryptographic root-of-trust for the action identical to
+the action itself: the same hash chain that proves the act took
+place also proves who jointly authorised it.
+
+### D49.2 — Threshold semantics (M-of-N)
+
+**Decision.** For events requiring threshold signing:
+
+- The event declares a `threshold_required` field (uint32).
+- The event lists `threshold_signers` (ordered set of allowed
+  fingerprints).
+- The event carries a `signatures` list with at least
+  `threshold_required` valid signatures from `threshold_signers`.
+- Verification confirms: (a) every present signature is from a
+  listed `threshold_signer`, (b) at least `threshold_required`
+  signatures are present and valid, (c) signatures are
+  parallel-indexed with the signers that produced them (subset of
+  `threshold_signers`, in the same canonical order).
+
+`threshold_required = N` where N = number of `threshold_signers` is
+equivalent to D49.1's "all signatures required" semantics; the
+distinct indicator value (`0x02`) preserves the verifier's ability
+to surface the M-of-N intent in attribution and trace.
+
+**Rationale.** Many governance models — board quorums, multi-sig
+treasury controls, n-of-m key escrow — need explicit M-of-N rather
+than all-of-N. Modelling threshold at the protocol level (vs. an
+external policy layer) makes the threshold itself part of the
+signed evidence: a verifier reading the event later can see "3 of
+5 board members signed this" without trusting an out-of-band
+policy registry.
+
+### D49.3 — Canonical preimage extension
+
+**Decision.** The §3.3 preimage extends with multi-party fields
+inserted between `producer_key_fingerprint` and
+`intended_after_total_bytes`:
+
+```
+preimage = parent_hash                                  (32 raw bytes)
+        || hlc                                          (8 bytes, big-endian signed int64)
+        || schema_hash                                  (32 raw bytes)
+        || producer_key_fingerprint                     (32 raw bytes — primary signer)
+        || multi_party_indicator                        (1 byte: 0x00=single, 0x01=multi-required-all, 0x02=threshold)
+        || if multi_party_indicator != 0x00:
+              additional_signers_count                  (4 bytes, big-endian signed int32)
+              additional_signers[0..N-1]                (N × 32 raw bytes)
+        || if multi_party_indicator == 0x02:
+              threshold_required                        (4 bytes, big-endian unsigned uint32, encoded as int32)
+        || intended_after_total_bytes                   (4 bytes)
+        || intended_after[0..N-1]                       (N × 32 raw bytes)
+        || payload_length                               (4 bytes)
+        || payload                                      (payload_length raw bytes)
+```
+
+When `multi_party_indicator = 0x00`, the entire multi-party block
+collapses to one zero byte and the rest of the preimage is
+byte-identical to v3.0.7 §3.3. **D43.5 byte-identity preserved.**
+
+`additional_signers` excludes `producer_key_fingerprint` (the
+primary signer) and contains every additional fingerprint that
+participates in signing (D49.1) or is allowed to sign as part of
+the threshold set (D49.2).
+
+`threshold_required` is encoded as a big-endian 32-bit value
+matching Java `DataOutputStream.writeInt`. Implementations MUST
+reject `threshold_required > 1 + len(additional_signers)` (cannot
+require more signatures than available signers) and
+`threshold_required < 1` (must require at least one signature; a
+zero-required event is meaningless).
+
+**Rationale.** A 1-byte indicator (vs. presence/absence inferred
+from list lengths) gives the verifier a single deterministic switch
+on the wire — no ambiguity about how to parse the bytes that
+follow. The fixed position immediately after
+`producer_key_fingerprint` (and before the variable-length
+`intended_after`) keeps the parser linear and lets a bytes-only
+reader skip the multi-party block in O(1) when the indicator is
+`0x00`.
+
+### D49.4 — Signature list in storage layer
+
+**Decision.** Storage formats carry signatures as a length-prefixed
+**list** rather than a single length-prefixed signature:
+
+- For single-signed events (`multi_party_indicator = 0x00`): the
+  list contains exactly 1 entry — the primary signer's signature.
+  Wire-byte position of that single entry's bytes is identical to
+  the v3.0.7 single-signature layout because the parent length
+  prefix becomes `1` (one signature) followed by the existing
+  length-prefixed signature bytes.
+- For multi-signed events (`multi_party_indicator != 0x00`): the
+  list contains all required signatures, ordered to match the
+  signer ordering established in the preimage (primary signer at
+  index 0, then `additional_signers` in order; for threshold mode,
+  only the actually-signing subset, in `threshold_signers` order).
+
+For `OndeEventCodec` (the chain-on-disk format): the existing
+`signature_byte_len + signature_bytes` shape is preserved for
+single-signed events (compatibility); a NEW per-event encoding
+appears only when `multi_party_indicator != 0x00`. Specifically,
+multi-signed events use:
+
+```
+signatures_count       (4 bytes, BE int32, value >= 2 for multi)
+for each signature:
+   signature_byte_len  (4 bytes, BE int32)
+   signature_bytes     (signature_byte_len bytes — DER ECDSA)
+```
+
+The decoder dispatches on `multi_party_indicator` (already parsed
+out of the preimage) — no ambiguity, no new magic byte required.
+
+**Rationale.** The "list-of-one" reframing was tempting (uniform
+parser, one code path) but would change every existing on-disk
+event byte; D43.5 forbids this. The dispatch-on-indicator approach
+keeps single-signed bytes unchanged and only introduces new bytes
+for genuinely multi-signed events. OWP file format (which carries
+no per-event signatures, only Merkle anchors over event hashes) is
+unaffected by this change at the wire level — the multi-party
+indicator and signatures are bound into each event's hash via the
+preimage extension, and the OWP Merkle anchors cover those event
+hashes unchanged.
+
+### D49.5 — Verification semantics
+
+**Decision.** Verifier behavior per `multi_party_indicator`:
+
+- `0x00`: validate single signature against
+  `producer_key_fingerprint` (existing v3.0.7 behavior).
+- `0x01`: validate ALL signatures in list — the primary signer's
+  signature against `producer_key_fingerprint`, then each
+  additional signer's signature against the corresponding
+  fingerprint in `additional_signers`. List length MUST equal
+  `1 + len(additional_signers)`.
+- `0x02`: validate that at least `threshold_required` signatures
+  are present, each from a fingerprint in
+  `{producer_key_fingerprint} ∪ additional_signers`, each valid
+  against its claimed fingerprint, and each signer appearing at
+  most once in the signatures list.
+
+Any signature failure → event invalid. No partial-validity. The
+attribution surface is `producer_signatures[i]` where `i` is the
+index of the first signature that failed to verify (deterministic:
+verifiers iterate in list order).
+
+**Rationale.** The strict "any failure → invalid" rule is the same
+trust model as single-signed events: a chain that contains a
+non-verifying signature has no claim to integrity. Partial-validity
+modes (e.g., "3 of 5 valid is fine even if you required 3 and got
+5 of which 2 are bad") would create a category of "passes but
+is suspect" that the spec deliberately avoids — the OWP §7
+deterministic-output guarantee is binary PASS/FAIL.
+
+### D49.6 — `MultiPartyEventSigner` API
+
+**Decision.** Add to `onde-sdk-java-core`:
+
+```java
+public interface MultiPartyEventSigner {
+    // Sign a preimage as one of N signers. Caller is responsible for
+    // coordinating with other signers; this method produces only this
+    // signer's signature.
+    byte[] signAsSigner(byte[] preimage);
+
+    // The fingerprint this signer corresponds to (for index lookup
+    // during aggregation).
+    byte[] signerFingerprint();
+}
+
+public final class MultiPartySignedEvent {
+    // Aggregate signatures from multiple signers into the
+    // OWP-compatible signatures list, validating preimage matches and
+    // signatures are each valid against claimed fingerprints.
+    public static MultiPartySignedEvent aggregate(
+        byte[] preimage,
+        byte[] primaryFingerprint,
+        java.util.List<byte[]> additionalSigners,
+        int thresholdRequired,             // 0 = "all required"
+        java.util.Map<byte[], byte[]> signatureBySignerFingerprint
+    );
+
+    public java.util.List<byte[]> orderedSignatures();
+    public int multiPartyIndicator();
+}
+```
+
+Single-party `EventSigner` API is unchanged (existing
+`EventSigner.sign(byte[])` continues to be the reference primitive
+for the common case). The new types live alongside `EventSigner` in
+`io.onde.sdk` (or a `multiparty` subpackage) so that callers
+discover them naturally from existing entrypoints.
+
+**Rationale.** Keeping the existing `EventSigner` surface untouched
+means single-party callers — overwhelmingly the common case — see
+no API churn. Multi-party callers explicitly opt into the new types
+because they need the aggregation semantics; an inheritance-based
+extension (e.g., `EventSigner` as a 1-of-1 multi-party signer)
+would conflate two genuinely different concerns and force every
+call site to care about a parameter that means nothing for single
+signers.
+
+### D49.7 — Annotation contract
+
+**Decision.** Extend `@OndeProducer` with multi-party variants:
+
+```java
+@OndeProducer(
+    log = "approvals",
+    coSigners = {"reviewer-key", "supervisor-key"}
+)
+public OndeEvent approve(...) { ... }
+
+@OndeProducer(
+    log = "governance",
+    thresholdSigners = {"member-1", "member-2", "member-3", "member-4", "member-5"},
+    thresholdRequired = 3
+)
+public OndeEvent boardDecision(...) { ... }
+```
+
+Runtime behavior: the annotation runtime collects signatures from
+each declared signer (via wired `MultiPartyEventSigner` instances
+keyed by string aliases — the `coSigners` / `thresholdSigners`
+strings) before producing the final signed event. The aggregator is
+**synchronous and in-process** for v0.1.0 (D49 acceptance criteria);
+async / distributed signing workflow is out of scope (deferred to
+a future D-decision).
+
+`MultiPartyTimeoutException` is thrown when a required signer is
+not registered (synchronous case) or when a configured TTL elapses
+without all signatures arriving (async case, deferred).
+
+**Rationale.** The annotation surface mirrors the wire format
+(`coSigners` ↔ multi-required-all; `thresholdSigners` +
+`thresholdRequired` ↔ M-of-N). Synchronous-only for v0.1.0 keeps
+the runtime composable: a developer who needs distributed signing
+can build an async coordinator on top of `MultiPartyEventSigner`
+without the annotation runtime constraining the design.
