@@ -1,7 +1,7 @@
 # Onde — Technical Specification
 
-**Version:** v3.0  
-**Date:** 2026-05-08  
+**Version:** v3.0.1  
+**Date:** 2026-05-09  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
 **License:** CC-BY-4.0 (prose) + Apache 2.0 (code samples)  
@@ -99,6 +99,10 @@ by any v2.3 or v2.4 writer (per the spec compatibility commitment, `STRATEGY_DEC
 §S18). The bump to v3.0 reflects the breadth of documentation changes (corrected module
 taxonomy, locked license model, distribution rules, dual payload mode incorporation,
 canonical-encoding clarification), not any behaviour change.
+
+The v3.0.1 patch increment (2026-05-09) adds the Native Mode multi-segment Merkle protocol
+(D43) without breaking pre-existing single-segment `.owp` files (per D43.5 byte-identity
+commitment).
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -1414,6 +1418,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D30 | verify-comparison: package not submodule; proof-level granularity | §7.1 |
 | D32–D40 | Dual payload mode (PM.01, spec v2.4) | §5 |
 | D41 | Store public API vs internal classification | §9.1 |
+| D43 | Multi-segment Merkle architecture: rotation triggers (D43.1), within-segment anchor semantics (D43.2 R3), byte-identity preservation (D43.5), rotation seam atomicity (D43.6), leaf-prefix path encoding (D43.8), External Mode single-segment scope (D43.9) | §3.7, §4.2, §4.4 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1443,6 +1448,9 @@ all-ack latency cost in production.
 - **Active set** — the set of backups currently included in the durability commitment for a
   given producer. Reconfigurable via CAS-in-etcd (T6.X).
 - **Anchor** — a Merkle root checkpoint within a `ChainProof.anchors[]` array.
+- **Boundary event** — for a multi-segment proof, the last leaf of segment N (whose append
+  triggered rotation creating segment N+1's lifecycle event); seeds the within-segment
+  Merkle inclusion path for that segment per D43.2 R3.
 - **`.onde` contact card** — out-of-band cross-organisation trust establishment file
   (post-MVP, §13.1).
 - **`.owp` proof file** — Onde Witness Proof; portable, verifiable, self-contained proof of
@@ -1465,6 +1473,9 @@ all-ack latency cost in production.
   must process before this event; protocol-level primitive for causal ordering.
 - **Lifecycle event** — first-class event types for producer state changes: schema
   evolution, key compromise, suspend/decommission/transfer.
+- **Multi-segment Merkle** — D43 protocol extension where a proof spanning multiple
+  producer segments carries one anchor per segment; each non-final anchor's path proves
+  the boundary event sits in that segment's tree. Native Mode only in v0.1.0 per D43.9.
 - **Native Mode** — Onde Store ingestion: applications write events directly via the SDK,
   Store chain-hashes / signs / replicates them.
 - **Preimage** — the byte sequence (per §3.3) that BOTH the SHA-256 hash AND the ECDSA
@@ -1472,13 +1483,17 @@ all-ack latency cost in production.
 - **Producer-owned log** — every event is written to the producer's own local disk; no
   event leaves the producer without the producer's explicit replication. The first of the
   Four Principles.
+- **Segment rotation** — Onde Store's per-producer transition from one Chronicle Queue
+  segment to the next, triggered by soft-cap byte threshold (default 128 MiB) or
+  configurable UTC hour-of-day per D43.1. Each rotation seals the prior segment's Merkle
+  tree and emits a `SegmentRotation` lifecycle event as leaf 0 of the new segment.
 - **Validation gate** — the prompt 09.07 alignment audit + 09.06 cross-impl + license
   boundary + headers + LICENSE files + READMEs checks. Gates publication of v0.1.0
   artefacts.
 - **Witness proof** — the `.owp` file produced by Onde Witness or by `onde witness` CLI
   against a Store chain.
 
-### Appendix D — Change history (v2.3 → v3.0)
+### Appendix D — Change history
 
 A summary of structural changes from v2.3 to v3.0. The full per-section drift audit is in
 `docs/spec-v3.0-drift-report.md`; the resolved-findings narrative is in
@@ -1539,6 +1554,34 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0 → v3.0.1 (2026-05-09)**
+
+Patch increment adding Native Mode multi-segment Merkle support while preserving full
+backward compatibility with v3.0-era `.owp` files. The wire format extension is additive:
+empty `merkle_paths` retain their pre-D43 SKIP semantics; non-empty paths gain new
+leaf-prefix encoding per D43.8.
+
+- **§3.7** — added `SegmentRotation` lifecycle event type to the lifecycle event family
+  table; documented schema_hash derivation and `LifecycleSchemaHashes.SEGMENT_ROTATION`
+  constant convention.
+- **§4.1** — updated `OWP_SPECIFICATION.md` authoritative reference from v1.0.0 to v1.0.2
+  (v1.0.1 §5.1 prose correction per F-1; v1.0.2 §5.2 multi-segment leaf-prefix path
+  encoding per D43.8).
+- **§4.2** — added "Native Mode multi-segment Merkle (D43)" subsection documenting
+  per-segment anchors, within-segment inclusion proofs, and the D43.5 byte-identity
+  commitment.
+- **§4.2** — added "External Mode is single-segment in v0.1.0 (D43.9)" subsection
+  documenting Native Mode scope and customer-driven trigger to bring multi-segment to
+  External Mode.
+- **§4.2** — added "Rotation seam atomicity (D43.6)" subsection documenting the
+  throw-unwind-retry invariant preventing orphan events on segment boundaries.
+- **§4.4** — strengthened backward compatibility commitments with explicit D43.5
+  byte-identity guarantee for pre-D43 single-segment fixtures.
+
+Validation evidence: cross-impl harness 28/28 full agreement (25 single-segment + 3
+multi-segment fixtures); all pre-existing fixtures verify byte-identical under v1.0.2
+verifiers; zero blocking findings open in `onde-verify-python/findings.md`.
 
 ---
 
