@@ -1,7 +1,7 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.6  
-**Date:** 2026-05-09  
+**Version:** v3.0.6.1  
+**Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
 **License:** CC-BY-4.0 (prose) + Apache 2.0 (code samples)  
@@ -808,6 +808,14 @@ Onde Store) and `EmbeddedDeduplicationIndex` (standalone embedded RocksDB, SDK-o
 09.08's `DeduplicationIndex` placement (D44.4). Two implementations of each ship at v0.1.0:
 Store-backed (`onde-store`, adapts the existing `cf_heads` and a new `cf_consumer_state` CF)
 and embedded (`onde-sdk-java-pro`, RocksDB `OptimisticTransactionDB` per producer/consumer).
+Both `ChainHeadStore` implementations persist the full `ChainHead` triple (hash + producerSeq
++ hlc) so `ProducerInvoker`'s `prev.producerSeq() + 1` advance is monotonic across writes
+(D47.3 amendment in v3.0.6.1, prompt 09.11.1, closing the 09.11 deviation 5 best-effort-zero
+gap). The `cf_heads` CF carries variable-length values: 32 bytes for entries written via the
+legacy `CasStore.compareAndSwap(String, EventHash, EventHash)` path used by the native-server
+`ProducerContext`, and 48 bytes for entries written via `CasStore.compareAndSwapTriple` used
+by `StoreBackedChainHeadStore`. Readers tolerate both layouts; legacy entries surface
+`producerSeq=0`/`hlc=0` to the triple reader.
 
 **Discovery (D47.5).** `ReflectiveAnnotationScanner` walks classes at runtime via
 `java.lang.reflect`. Spring Boot 3.x apps install the
@@ -1540,7 +1548,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7) | §6.2, §9.2, §9.3 |
 | D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
 | D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
-| D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
+| D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB; D47.3 amended in v3.0.6.1 / prompt 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method, closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1676,6 +1684,46 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.6 → v3.0.6.1 (2026-05-10)**
+
+Patch correction closing 09.11 deviation 5 (prompt 09.11.1). The original 09.11
+implementation of `StoreBackedChainHeadStore.getHead` returned `producerSeq = 0` and
+`hlc = 0` with a "best-effort" justification — the rationale being that those values were
+derivable from the segment store. Phase 0 reconnaissance for 09.11.1 found that
+`ProducerInvoker` (the `@OndeProducer` runtime in `onde-sdk-java-pro`) reads
+`prev.producerSeq()` and writes `prev.producerSeq() + 1` for the next head. Combined with
+the zero placeholder, every Store-backed write produced a `ChainHead` with
+`producerSeq = 1`, breaking the per-producer monotonic-sequence invariant `ChainHead`
+documents.
+
+09.11.1 wires the triple end-to-end:
+
+- `CasStore` gains two new methods: `compareAndSwapTriple(String, ChainHead, ChainHead)`
+  and `getHeadTriple(String, int)`. `cf_heads` value width becomes variable: 32 bytes
+  (legacy hash-only, written by the native-server `ProducerContext`) or 48 bytes (full
+  triple, written by `StoreBackedChainHeadStore`). Both readers (`getHead` returning
+  `EventHash`, `getHeadTriple` returning `Optional<ChainHead>`) tolerate either width;
+  legacy entries surface `producerSeq=0` / `hlc=0` to the triple reader as a documented
+  best-effort fallback for mixed-mode deployments. CAS is hash-only for both methods so
+  the legacy and triple paths interoperate without spurious CAS failures.
+- `StoreBackedChainHeadStore` switches from `cas.compareAndSwap` / `cas.getHead` to the
+  new triple-aware methods. The class doc loses the "best-effort zero" caveat.
+- `StoreBackedPersistenceTest` updated to assert seq + hlc round-trip; new tests cover the
+  ProducerInvoker-style read-modify-write loop and the legacy hash-only takeover path.
+
+No changes to `onde-sdk-java-core` (the `ChainHead` record was already correct) or
+`onde-sdk-java-pro` (the `EmbeddedChainHeadStore` already persisted the triple, and
+`ProducerInvoker` already computed `prev.producerSeq() + 1`). The only structural change
+is in `onde-store`.
+
+- **§6.2** — D47.3 paragraph extended to document the triple persistence and the
+  variable-length `cf_heads` layout.
+- **Appendix B** — D47 row notes the D47.3 amendment.
+- **Appendix D** — this entry.
+
+Findings closure: 09.11 deviation 5 marked RESOLVED in
+`onde-verify-python/findings.md`.
 
 **v3.0.5 → v3.0.6 (2026-05-09)**
 
