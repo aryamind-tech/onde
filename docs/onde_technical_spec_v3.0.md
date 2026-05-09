@@ -456,8 +456,14 @@ type is defined in `onde-protocol` as a proto schema with its own canonical sche
 | Schema       | Schema evolution       | `SchemaEventCodec` registers new schema bytes and binds a schema_hash.        |
 | Tag          | Named checkpoints      | `TagEventCodec` writes `tag.created` (semantic regulatory checkpoints).        |
 | Compromise   | Key compromise         | `KeyCompromiseEventCodec` writes `key.compromised` declarations.                |
-| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration.         |
+| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration. **SegmentRotation** marks each segment seal and is leaf 0 of the new segment (D43, Q-LE-3). |
 | Compound     | Atomic multi-output    | `CompoundEventCodec` packs multiple sub-events under one chain-bound preimage. |
+
+The `schema_hash` for each lifecycle event type is computed once at producer startup as
+`SHA-256(canonical proto bytes of the message definition)` for that event type — i.e. the
+serialized `DescriptorProto` for the message. Implementations register these constants in
+`io.onde.protocol.lifecycle.LifecycleSchemaHashes` (Java) or its cross-language equivalents.
+The constant for `SegmentRotation` is referenced as `LifecycleSchemaHashes.SEGMENT_ROTATION`.
 
 These types are documented per-package in `onde-protocol`'s Javadoc. The detailed migration
 protocol (predecessors, successors, out-of-band transfer) lives in §9.4 because migration is
@@ -534,7 +540,9 @@ verified using the Witness instance's public key. The signature scope is **insid
 protobuf body, NOT a separate frame after the body — important for cross-language
 implementers.
 
-OWP_SPECIFICATION.md v1.0.0 is authoritative if the inline excerpts in this spec diverge.
+OWP_SPECIFICATION.md is authoritative if the inline excerpts in this spec diverge.
+Currently at **v1.0.2** (2026-05-09): v1.0.0 base + v1.0.1 §5.1 prose correction (F-1) +
+v1.0.2 §5.2 multi-segment leaf-prefix path encoding (D43.8). See OWP §Appendix C.
 
 ### §4.2 Segment rotation rules
 
@@ -548,6 +556,46 @@ Each `.owp` file is **self-contained**: it carries the producer identity, the sc
 registry snapshot, the Merkle anchors, and the proof signature for its own range.
 Verification of a `.owp` file does not require any other `.owp` file or any external
 service.
+
+#### Native Mode multi-segment Merkle (D43)
+
+Onde Store rotates **producer segments** independently of `.owp` file rotation. A producer
+segment is a 128-MiB-by-default Chronicle Queue file containing a contiguous run of events;
+rotation fires on the soft-cap byte threshold or at a configurable UTC hour-of-day. When a
+proof's HLC range crosses one or more segment boundaries, the resulting `.owp` carries
+**multi-segment Merkle anchors** (D43):
+
+- `anchors = [genesis, segment_root_0, ..., segment_root_{N-1}]` — one root per segment
+  the proof touches.
+- `merkle_paths[k]` for `k < N-1` carries a within-segment inclusion proof for the
+  **boundary event** of segment `k` (the last leaf of that segment's tree). Encoded per
+  D43.8 / OWP §5.2 v1.0.2 as `[32-byte leaf hash][33-byte sibling step]*`.
+- `merkle_paths[N-1]` is empty — the last segment is full-audit on its slice (root
+  computed inline over the proof's leaves in that segment).
+
+Single-segment proofs (range entirely within one segment) keep the legacy encoding:
+`anchors = [genesis, segment_root]`, `merkle_paths = [empty]`. **D43.5 byte-identity
+commitment**: every pre-D43 fixture continues to verify byte-identical under v1.0.2
+verifiers.
+
+#### External Mode is single-segment in v0.1.0 (D43.9)
+
+External Mode (`onde-witness` over Kafka / S3 / etc.) produces single-segment `.owp` files
+only. Its anchors are **chain hashes** spanning the proof range, not segment roots.
+Multi-segment Merkle is Native Mode only in v0.1.0; bringing it to External Mode requires
+per-segment tree maintenance over the streaming event source and is post-MVP, customer-
+driven (revisit when a paying Witness customer's sustained event rate produces single-
+segment files large enough to be operationally awkward — estimated >500K events per file).
+
+#### Rotation seam atomicity (D43.6)
+
+When a regular event's append triggers segment rotation, the rotation must complete
+(lifecycle event emitted, new segment installed, chain head advanced) **before** the
+regular event's preimage is computed. This is enforced by a throw-unwind-retry pattern:
+the producer's `appendWithLeaf` raises `SegmentRotationOccurredException` after rotation,
+which unwinds the writer's outer loop and forces a fresh preimage against the post-rotation
+chain head. Without this invariant, the regular event lands with a `parent_hash` that
+skips the just-emitted lifecycle event, producing a chain-break on verification.
 
 ### §4.3 Verification levels (chain-only vs full content)
 
@@ -569,11 +617,17 @@ The verifier's `VerificationResult` proto carries a per-axis verdict (`integrity
 
 ### §4.4 Backward compatibility commitments
 
-The OWP file format is frozen at v1.0.0 in `OWP_SPECIFICATION.md` and committed (D26).
-Per the spec compatibility commitment (`STRATEGY_DECISIONS.md` §S18):
+The OWP file format is frozen at major version 1 in `OWP_SPECIFICATION.md` and committed
+(D26). Patch revisions (v1.0.1, v1.0.2) refine prose and document new encoding shapes
+without breaking existing wire bytes. Per the spec compatibility commitment
+(`STRATEGY_DECISIONS.md` §S18):
 
 - Verifiers conformant with this spec (v3.0) accept all `.owp` files produced by any
-  v2.3, v2.4, or v3.0 writer (the wire format is unchanged across these spec revisions).
+  v2.3, v2.4, or v3.0 writer.
+- D43.5 byte-identity commitment: pre-D43 single-segment fixtures (`merkle_paths = [empty]`,
+  the canonical OWP §8.1 Vector A encoding) continue to verify byte-identical under v1.0.2
+  verifiers. The leaf-prefix encoding (D43.8) is additive — non-empty paths gain new
+  semantics, empty paths retain their legacy SKIP behaviour.
 - Future minor spec revisions (v3.x.y) may add fields to the `OndeWitnessProof` proto using
   protobuf's compatibility rules; existing verifiers continue to read such files.
 - A future major spec revision (v4.0) MAY introduce a backward-incompatible wire format,
