@@ -3318,3 +3318,240 @@ without re-running the full OWP verification pipeline. The
 flow which already returns anchor-verification results inside its
 report — operators who want only the anchor view get a focused
 command.
+
+## D51 — Non-existence proofs (prompt 09.15, added 2026-05-09)
+
+D51 introduces enumeration-based "proof of non-existence" primitives
+that let an Onde verifier assert, for a chain range covered by an
+`.owp`, that NO event in that range matches a caller-supplied
+predicate. Cryptographic non-membership proofs (sparse Merkle trees,
+RSA accumulators) are explicitly **out of scope for v0.1.0** —
+deferred to v0.2.0. The v0.1.0 surface is enumeration over the
+event set the verifier already has, framed honestly as such; it is
+correct under the standard model that "the chain is complete and
+the verifier saw all of it" (i.e. the proof's `event_count` matches
+the produced chain in the range, and the chain itself verifies).
+
+The architectural surface spans `onde-verify` (Apache 2.0) for the
+predicate language and `NonExistenceProver` API, and `onde-cli`
+(proprietary) for the operator-facing `onde non-existence` command.
+No protocol- or wire-level changes are required: the predicate model
+operates on already-decoded `OndeEvent` records and on the parsed
+`OndeWitnessProof` envelope.
+
+### D51.1 — Non-existence proof model
+
+**Decision.** A non-existence proof for predicate `P` over chain
+range `[startHlc, endHlc]` consists of:
+
+- The complete `.owp` file covering the range (same byte sequence
+  the standard `OwpVerifier` consumes).
+- A predicate specification — one of the five primitive types in
+  D51.2 or an And/Or composition thereof.
+- A verifier-supplied iterable of `OndeEvent` records that compose
+  the producer's chain over the range. The events are NOT carried
+  in the `.owp` (the `.owp` carries Merkle anchors only, per
+  OWP_SPECIFICATION §5.2); the caller obtains them from the
+  producer's local event log or from any source whose events the
+  surrounding `OwpVerifier` pipeline has already validated.
+- Verification: enumerate the supplied events, filter to those
+  whose HLC falls within `[startHlc, endHlc]`, and confirm none
+  match the predicate.
+
+The proof is "the absence of matching results" rather than a
+cryptographic non-membership proof. **This is documented honestly in
+the spec (§7.7) and in the `NonExistenceProver` Javadoc.** The
+guarantee is no stronger than "the chain the verifier consulted is
+complete over the range" — the same model under which `event_count`
+in `ProofSubject` is trusted to match the producer's actual chain.
+
+**Rationale.** Cryptographic non-membership requires either (a) a
+sparse-Merkle-tree commitment over the entire schema/event-type
+namespace, or (b) an RSA/bilinear accumulator with witnesses. Both
+add a significant cryptographic surface (extra commitment per
+segment, accumulator witnesses on the wire, new verifier algebra)
+and either constrain the predicate language or balloon proof sizes.
+Customers asking for non-existence proofs in v0.1.0 are asking it
+in the context of regulatory audits ("show me you never emitted a
+PII event for this user") where they ALREADY trust the chain's
+completeness — they are not yet trying to defend against a witness
+that withholds events. v0.2.0 picks up the cryptographic case.
+
+### D51.2 — Predicate language
+
+**Decision.** A small sealed expression language. Five primitives,
+each operating on a single `OndeEvent` field; two compositions
+(And, Or) for combination. No NOT primitive (the proof's
+PASS/FAIL semantics already encodes negation; double-negation
+would be confusing). No predicate that requires external resolution
+(payload-derefs, content-resolver lookups, schema-namespace
+lookups) — the predicate operates strictly on event fields.
+
+```java
+public sealed interface NonExistencePredicate {
+    record EventTypeMatches(byte[] schemaHash) implements NonExistencePredicate {}
+    record SchemaHashMatches(byte[] schemaHash) implements NonExistencePredicate {}
+    record IntendedAfterContains(byte[] eventHash) implements NonExistencePredicate {}
+    record SignedBy(byte[] producerFingerprint) implements NonExistencePredicate {}
+    record PayloadContainsPattern(byte[] pattern) implements NonExistencePredicate {}
+    record And(List<NonExistencePredicate> predicates) implements NonExistencePredicate {}
+    record Or(List<NonExistencePredicate> predicates) implements NonExistencePredicate {}
+}
+```
+
+Note on `EventTypeMatches`: the prompt's draft signature took a
+`String eventType`, but at the OndeEvent level the type is carried
+as a 32-byte schema hash, not as a textual name (the textual name
+lives in `SchemaRegistry.SchemaEntry.event_type`). Since v0.1.0
+predicates do not perform schema-namespace lookups (per the
+"no external resolution" rule above), `EventTypeMatches` and
+`SchemaHashMatches` would be redundant; the implementation collapses
+them to a single `SchemaHashMatches` primitive and the CLI DSL
+accepts both `eventType=<hex>` and `schemaHash=<hex>` as aliases.
+This is documented in the prover Javadoc and the CLI `--help`.
+
+`SignedBy` matches when the predicate's fingerprint equals the
+event's primary `producerKeyFingerprint` OR appears in the event's
+`additionalSigners` (D49). This way a predicate "did producer X ever
+co-sign anything in this range" returns true regardless of whether
+X was primary or additional signer.
+
+`PayloadContainsPattern` is a simple byte-level `indexOf` over the
+payload bytes. No regex, no UTF-8 decoding, no JSON parsing — those
+would inflate the surface and require a payload-codec map the
+verifier does not have. Customer queries that need pattern matching
+inside structured payloads can be satisfied by encoding the pattern
+in the same wire form as the payload (e.g. for protobuf-encoded
+payloads, encode the search field with the same tag and pass the
+bytes).
+
+**Rationale.** Five primitives cover the regulatory-audit use cases
+that drove this prompt (event-type, schema, causal-link, signer,
+payload-content). And/Or composition is sufficient for arbitrary
+boolean combinations in disjunctive/conjunctive normal form.
+Anything more elaborate (regex, full SQL, nested predicates with
+external joins) is a query-language design exercise that should
+wait for customer signal — explicitly listed as out of scope.
+
+### D51.3 — `NonExistenceProver` API
+
+**Decision.**
+
+```java
+public final class NonExistenceProver {
+    public NonExistenceProof prove(
+        Path owpFile,
+        Iterable<OndeEvent> events,
+        long startHlc, long endHlc,
+        NonExistencePredicate predicate
+    );
+}
+
+public record NonExistenceProof(
+    Path sourceFile,
+    long startHlc, long endHlc,
+    NonExistencePredicate predicate,
+    int eventsExamined,
+    boolean predicateMatched,         // true ⇒ matching event found ⇒ proof FAILED
+    Optional<byte[]> matchingEventHash // present iff predicateMatched
+) {}
+```
+
+The prompt's draft signature omitted `Iterable<OndeEvent> events`;
+that parameter was added because the `.owp` envelope itself does
+not carry per-event payloads — only Merkle anchors — and the
+predicate model unavoidably needs the underlying events. Callers
+that want a one-shot API can wrap the prover behind a thin
+"open-event-log + prove" helper at their layer.
+
+The result is a **structured negative**: `predicateMatched = false`
+is the success case (proof of non-existence holds);
+`predicateMatched = true` exposes the offending event's hash so the
+caller can investigate. The `eventsExamined` field surfaces the
+denominator — useful for operators who want to confirm the
+enumeration actually iterated the expected number of events.
+
+**Rationale.** A sealed result record forces callers to handle the
+"matching event found" branch explicitly rather than assuming
+PASS by default. Returning the matching event hash (not the full
+event) keeps the API memory-bounded and avoids the question of
+which copy of the event is canonical when multiple chains could
+have produced one matching the predicate.
+
+### D51.4 — Verification semantics
+
+**Decision.** A non-existence proof is **VALID** iff:
+
+1. The supplied `.owp` file verifies normally (chain integrity,
+   signatures, anchor — i.e. `OwpVerifier.verify(owpFile)` returns
+   PASS for the cryptographic axes).
+2. The HLC range `[startHlc, endHlc]` is **fully covered** by the
+   `.owp`'s subject range — i.e. `subject.from_hlc <= startHlc`
+   AND `endHlc <= subject.to_hlc`. Out-of-range queries are an
+   input error, not a soft pass.
+3. No event whose HLC falls within `[startHlc, endHlc]` matches
+   the predicate.
+
+A predicate match → `NonExistenceProof.predicateMatched = true`;
+the proof has FAILED (i.e. an event matching the negated assertion
+was found). The "proof of non-existence" is precisely the assertion
+of a NEGATIVE result; PASS means "no such event," FAIL means "such
+an event exists, here is its hash."
+
+If the supplied event iterable is missing events in the range
+(detectable when the iterator's chain-integrity check breaks before
+reaching the range, or when the event count is below
+`subject.event_count` projected onto the range), the prover throws
+`IllegalArgumentException` rather than returning a false-positive
+PASS. The caller MUST supply the complete chain over the range; an
+incomplete chain cannot prove non-existence.
+
+**Rationale.** The PASS/FAIL semantics is the inverse of a normal
+predicate: a normal predicate PASSes when an event matches; a
+non-existence predicate PASSes when no event matches. Surfacing this
+inversion explicitly via `predicateMatched` (rather than overloading
+the conventional PASS bit) keeps callers from misreading the
+result. Treating range under-coverage as an error (not a soft
+pass) prevents the most insidious failure mode of enumeration-based
+non-existence: silently iterating zero events and reporting PASS.
+
+### D51.5 — CLI surface
+
+**Decision.** A new `onde non-existence` subcommand with three
+modes:
+
+```bash
+onde non-existence verify \
+    --proof claim_period.owp \
+    --events events.bin \
+    --range 100..200 \
+    --predicate "schemaHash=abc123 AND intendedAfter=def456"
+```
+
+- `--proof` — path to the `.owp` covering the range.
+- `--events` — path to a file of length-prefixed serialised
+  `OndeEvent` records over the range. v0.1.0 documents the
+  `OndeEvent` codec format used; future versions may accept a live
+  store URL.
+- `--range start..end` — HLC range as two int64 values separated
+  by `..`. Inclusive on both ends.
+- `--predicate "<expr>"` — a small DSL: `key=<hexvalue>` atoms
+  joined by uppercase `AND` / `OR` keywords (no parentheses;
+  conjunctions bind tighter than disjunctions, same as classical
+  boolean precedence). Recognized keys: `eventType`, `schemaHash`
+  (alias of `eventType`), `intendedAfter`, `signedBy`, `payload`.
+  All values are hex-encoded byte strings. Documented in
+  `--help`. The grammar is intentionally tiny — a full
+  parser-combinator surface would invite scope creep; if customer
+  queries demand more, a structured JSON predicate file becomes
+  the right answer.
+
+Output is a single line: `PASS (no matching event in N examined)`
+or `FAIL matching event 0x<hash>`, plus exit code 0/1. A `--verbose`
+flag adds the predicate and range echo.
+
+**Rationale.** A single subcommand with a `verify` action keeps
+room for future actions (e.g. `prove --output proof.json` to
+serialise the proof for archival) without breaking the surface.
+The DSL keeps the most common queries inline-able in shell
+scripts; pathological queries fall back to the Java API.
