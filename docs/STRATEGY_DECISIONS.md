@@ -19,17 +19,30 @@ parent `onde` meta-repo.
 
 ## 1. Naming and identity
 
-### S1 — Onde acronym
+### S1 — Vision and platform identity (rewritten 2026-05-10, prompt 09.12 v2)
 
-**Decision.** Onde stands for **"Open Notarization for Distributed Events."**
+> **S1 — Vision and platform identity.** Onde provides
+> tamper-evident event integrity infrastructure: cryptographic
+> primitives that make tampering with business-critical event
+> records structurally detectable, with verification independent
+> of any vendor's continued cooperation. The platform identity is
+> deliberately broad ("event integrity infrastructure") because
+> the underlying primitive serves multiple manifestations of the
+> same problem class — fraud investigation, audit defense, AI
+> decision traceability, supply chain integrity, B2B dispute
+> resolution, regulated workflows. Commercial wedge selection is
+> sequenced (S20); the platform identity stays stable across
+> wedges.
 
-**Rationale.** The product is exactly that: a verifiable notary for distributed event histories,
-with the verification path open-source so customers don't have to trust the vendor to confirm
-the proofs. The acronym crystallises the trust pitch into one phrase external readers can
-remember.
-
-**Where it must appear:** the meta-repo README headline, the technical spec introduction,
-sales decks, and customer-facing legal preamble. Internal docs may use "Onde" alone.
+**Predecessor content (acronym).** The pre-09.12-v2 S1 entry recorded the
+"Onde stands for **Open Notarization for Distributed Events**" acronym claim.
+That claim is preserved in `docs/onde_technical_spec_v3.0.md` cover page +
+§1.2, in the meta-repo `README.md` headline, and in customer-facing legal
+preamble templates. It is no longer the load-bearing strategic decision at
+S1 because the five-review synthesis (2026-05-10) determined that platform
+identity, not acronym derivation, is the strategic anchor at this slot. The
+acronym remains the canonical expansion of the product name; it has simply
+been demoted from "strategic decision" to "spec convention."
 
 ### S2 — Maven groupId convention
 
@@ -75,7 +88,36 @@ The full per-module table is locked at §6 below. The headline split:
 
 ## 2. License model
 
-### S5 — Two-layer license gradient
+### S5 — Commercial positioning for v0.1.0 (rewritten 2026-05-10, prompt 09.12 v2)
+
+> **S5 — Commercial positioning for v0.1.0.** Onde's v0.1.0
+> commercial wedge is fraud-investigation evidence and audit
+> defense, with insider-threat resilience as the differentiator
+> from existing detection and audit tooling. Surface positioning
+> uses the language of evidence ("tamper-evident,"
+> "cryptographically defensible," "evidence-grade integrity")
+> rather than the language of detection. The differentiation
+> sentence is: "Fraud detection systems tell you something
+> suspicious happened. Onde helps prove what actually happened."
+> The anchoring question is: "When something goes wrong, can you
+> prove your records were never altered?" Avoided language:
+> "anti-fraud platform" (wrong competitive set against ML/scoring
+> vendors), "court-admissible" or "litigation-ready" (legal
+> overreach), "audit trail" alone (undersells evidence
+> dimension).
+
+**Predecessor content (license gradient).** The pre-09.12-v2 S5 entry
+recorded the two-layer license gradient (Apache 2.0 open verification +
+proprietary commercial generation). That decision is preserved verbatim
+below as **S5.1 — Two-layer license gradient (preserved decision)**;
+the renumbering reflects the five-review synthesis verdict that
+"commercial positioning" is the load-bearing strategic decision at the
+S5 slot, with the licensing gradient being the implementation answer
+to that positioning rather than a peer-level decision. Code, READMEs,
+and prior cross-references that point to "S5" for license-gradient
+material now resolve via S5.1.
+
+### S5.1 — Two-layer license gradient (preserved decision)
 
 **Decision.** Onde adopts a **two-layer license gradient**:
 
@@ -232,12 +274,17 @@ The gate is the trust anchor for "what we publish matches what we document."
 
 ## 4. Sales motion
 
-### S12 — Two parallel entry pitches
+### S12 — Commercial-MVP composition: two parallel entry pitches (updated 2026-05-10, prompt 09.12 v2)
 
 **Decision.** The sales motion has **two parallel entry pitches**, depending on the
-prospect's existing infrastructure:
+prospect's existing infrastructure. Both pitches are wedge-level (per S20's
+wedge-then-platform expansion logic) — they instantiate the same evidence-infrastructure
+platform identity (S1) for two different deployment shapes. Surface language follows S5
+(evidence framing, not detection framing).
 
 **Witness wedge — augment existing event infrastructure.**
+- Framing: **cryptographic anchoring of existing event streams to produce tamper-evident
+  evidence files (`.owp` format) for fraud investigation and audit defense.**
 - Target: prospects with existing Kafka (or similar) who need to add cryptographic
   verifiability without replacing their event infrastructure.
 - Product: Onde Witness reads events from the existing Kafka cluster, signs them, and
@@ -248,6 +295,8 @@ prospect's existing infrastructure:
 - Conversion to multi-year: typically **€30-100K/year**.
 
 **Store wedge — greenfield verifiable event store.**
+- Framing: **tamper-resistant data infrastructure with native evidence generation;
+  application writes are cryptographically chained at the source.**
 - Target: prospects building greenfield who want a verifiable event store as their primary
   event infrastructure, not as augmentation.
 - Product: Onde Store. Applications integrate via the Onde SDK and write events directly to
@@ -263,6 +312,16 @@ prospect with existing Kafka who is *not* contemplating greenfield should hear t
 wedge first; a prospect designing a new system should hear the Store wedge first. Cross-sell
 between the two happens later (a Witness customer building a new system can adopt Store; a
 Store customer needing to augment a legacy Kafka cluster can adopt Witness alongside).
+
+**Pricing posture (informational).** Anti-fraud / evidence positioning typically supports
+2-3x premium over audit-compliance positioning because buyers benchmark against fraud loss
+or litigation exposure rather than compliance budget. The existing pilot bands (€15-30K
+Witness, €50-100K Store) hold for v0.1.0; revisit after 2-3 paying pilots have informed
+actual willingness to pay. Pricing changes are explicitly out of scope for 09.12 v2 and
+deferred to post-pilot revenue signal.
+
+**Wedge vs platform.** S12 describes the v0.1.0 wedge composition. The wider platform
+identity (S1) is broader; the wedge-then-platform expansion path is locked in S20.
 
 ### S13 — Three deployment tiers
 
@@ -503,6 +562,64 @@ This file is locked except via numbered amendments. Format for amendments:
 Existing amendments (none yet — this is the v1 lock). Future strategy decisions add S19, S20,
 … here, with a corresponding entry in `docs/SPEC_DECISIONS.md` if the strategy decision drove
 a downstream technical decision.
+
+---
+
+## 11. Five-review synthesis additions (2026-05-10, prompt 09.12 v2)
+
+The following decisions were added after the post-09.06.5 five-review synthesis. They lock
+the strategic positioning that emerged once the v0.1.0 commercial layer (D44–D47, D49–D52)
+landed. Each entry is load-bearing for downstream prompts (10.01 marketing copy,
+10.04 customer-onboarding playbook, the §13 deferred-features narrative in the spec).
+
+### S20 — Wedge-then-platform expansion logic
+
+> **S20 — Wedge-then-platform expansion logic.** Onde's
+> commercial maturation follows the historical pattern of durable
+> enterprise infrastructure: defensive-necessity wedge first
+> (fear-driven purchase, post-incident urgency, executive
+> budget), platform/coordination role later (workflow assumption,
+> bilateral verification, multi-party adoption). v0.1.0 ships the
+> defensive-necessity wedge (fraud investigation, audit defense).
+> v0.2.0 commits to bilateral coordination (Onde Connect — see
+> §13 update). Subsequent platform extensions (AI decision
+> traceability, supply chain integrity, B2B dispute resolution,
+> regulated workflows) follow as customer-driven expansion paths
+> validated by initial wedge revenue. The platform identity (S1)
+> stays broad to keep these expansions natural rather than
+> requiring repositioning.
+
+### S21 — Deep strategic compass: institutional ambiguity reduction
+
+> **S21 — Deep strategic compass: institutional ambiguity
+> reduction.** Onde's underlying value proposition, beneath
+> specific commercial framings, is reducing institutional
+> ambiguity in systems where parties must agree on history under
+> adversarial conditions. The cryptographic primitives are the
+> implementation; trust independence and verifiable shared
+> history are what the product delivers. This frame is
+> internal-strategic, not buyer-facing. It informs feature
+> prioritization, wedge selection, and expansion-path evaluation
+> via the test: "Does this strengthen Onde's ability to reduce
+> institutional ambiguity in disputed-history scenarios?" Roadmap
+> drift is detected when proposed work fails this test.
+
+### S22 — Language discipline across positioning layers
+
+> **S22 — Language discipline across positioning layers.** Onde
+> operates with deliberate language separation between layers:
+> (a) buyer-facing surface positioning uses concrete, emotionally
+> direct language anchored in specific painful moments;
+> (b) internal strategic compass uses the deeper "institutional
+> ambiguity" framing per S21; (c) technical documentation uses
+> precise architectural terminology. Prose drift between layers
+> is the failure mode — buyer-facing copy that uses internal
+> compass language ("evidence substrate," "trust layer,"
+> "verifiable reality") loses emotional immediacy and reads as
+> philosophical-tech-company speak. Internal strategic
+> documents that use buyer-facing copy lose the strategic
+> precision that informs decision-making. Maintain the
+> separation.
 
 ---
 
