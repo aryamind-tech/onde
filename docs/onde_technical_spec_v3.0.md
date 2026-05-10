@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.9  
+**Version:** v3.0.10  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -113,6 +113,15 @@ The v3.0.9 patch increment (2026-05-10) adds RFC 3161 external time anchoring (D
 `onde-verify`, periodic anchor scheduler in Witness and Store, and the `onde anchor` CLI
 commands. Anchoring is **opt-in** via configuration; chains without anchoring remain
 byte-identical to v3.0.8.
+
+The v3.0.10 patch increment (2026-05-10) adds enumeration-based proofs of non-existence
+(D51 / prompt 09.15): the `io.onde.verify.nonexistence` package in `onde-verify`
+(`NonExistencePredicate` sealed language with five primitives + And/Or composition;
+`NonExistenceProver`; `NonExistenceProof` result record), and the `onde non-existence
+verify` CLI command in `onde-cli`. The on-disk wire format is unchanged — the prover
+operates on an `Iterable<OndeEvent>` the caller supplies alongside the `.owp` envelope.
+Documented honestly as enumeration-based; cryptographic non-membership (sparse Merkle,
+accumulators) is deferred to v0.2.0. See §7.8.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -1230,6 +1239,89 @@ implementation-correctness escape hatch.
 
 See `SPEC_DECISIONS.md` D-CC1 through D-CC4 for the architectural framing.
 
+### §7.8 Non-existence proofs (D51, v3.0.10)
+
+A "proof of non-existence" asserts that NO event in a chain range matches a caller-supplied
+predicate — the kind of evidence regulated customers need to back claims like "we never
+emitted a PII event for this user" or "no contract trigger fired in this audit period." The
+v0.1.0 implementation is **enumeration-based**: the verifier walks the events the caller
+supplies, filters to the requested HLC range, and confirms none match the predicate.
+
+**Honest framing.** This is NOT a cryptographic non-membership proof. The guarantee is no
+stronger than "the chain the verifier consulted is complete over the range" — i.e. the
+events the caller supplied to the prover ARE the producer's actual chain. Cryptographic
+non-membership (sparse Merkle tree commitments over the event-type namespace, RSA or
+bilinear-pairing accumulators with witnesses) is **out of scope for v0.1.0** and deferred to
+v0.2.0 (D51.1). The v0.1.0 surface is correct under the standard model that applies to every
+other claim in this spec built on `ProofSubject.event_count` (the `.owp` envelope tells you
+how many events fall in the range; the prover trusts that count).
+
+**Predicate language (D51.2).** Five primitives plus And/Or composition. Each primitive
+operates on a single field of the in-memory `OndeEvent` record; no primitive performs
+external resolution (no schema-namespace lookup, no payload-codec dispatch, no content
+resolver). The Java surface lives in `io.onde.verify.nonexistence.NonExistencePredicate`:
+
+- `SchemaHashMatches(byte[])` — matches when `event.schemaHash` equals the 32-byte target
+  byte-for-byte. The CLI accepts both `eventType=<hex>` and `schemaHash=<hex>` as aliases
+  (D51.2: at the on-event level the type is a hash, not a string).
+- `IntendedAfterContains(byte[])` — matches when any entry in `event.intendedAfter` equals
+  the supplied 32-byte event hash (causal-link query).
+- `SignedBy(byte[])` — matches when the supplied 32-byte producer fingerprint equals the
+  event's primary `producerKeyFingerprint` OR appears in `additionalSigners` (D49 multi-
+  party events).
+- `PayloadContainsPattern(byte[])` — matches when `event.payload` contains the supplied
+  byte sequence as a contiguous subsequence. No regex, no UTF-8 decoding, no JSON parsing —
+  the verifier does not have a payload-codec map. Customers needing pattern matching inside
+  structured payloads encode the pattern in the same wire form as the payload (e.g. for
+  protobuf payloads, encode the search field with the same tag and pass the bytes).
+- `And(List<NonExistencePredicate>)` / `Or(List<NonExistencePredicate>)` — boolean
+  composition. No NOT primitive — the proof's PASS/FAIL semantics already encodes negation;
+  double negation would be confusing.
+
+**Prover API (D51.3).** `io.onde.verify.nonexistence.NonExistenceProver.prove(Path owpFile,
+Iterable<OndeEvent> events, long startHlc, long endHlc, NonExistencePredicate predicate)`
+returns a `NonExistenceProof` record. The caller supplies the events explicitly because the
+`.owp` envelope itself does not carry per-event payloads (it carries Merkle anchors only,
+per §4) — the events live in the producer's own event log or in any source the caller
+trusts.
+
+**Verification semantics (D51.4).** A non-existence proof is VALID iff:
+
+1. The supplied `.owp` file verifies normally under §7's pipeline (chain integrity,
+   signatures, anchor — call `OwpVerifier.verify` separately first).
+2. The HLC range `[startHlc, endHlc]` is **fully covered** by the `.owp`'s subject window
+   (`subject.from_hlc <= startHlc` AND `endHlc <= subject.to_hlc`). Out-of-range queries
+   throw `IllegalArgumentException` rather than returning a false-positive PASS — this
+   prevents the silent-zero-events trap that is the most insidious failure mode of
+   enumeration-based non-existence.
+3. No event whose HLC falls within `[startHlc, endHlc]` matches the predicate.
+
+PASS / FAIL is inverted from the conventional sense: `nonExistenceHolds() == true` (PASS)
+means no matching event was found; `predicateMatched == true` (FAIL) means a matching event
+WAS found and `matchingEventHash` carries the offending event's 32-byte hash so the caller
+can investigate.
+
+**CLI surface (D51.5).** `onde non-existence verify` (in the proprietary `onde-cli`):
+
+```bash
+onde non-existence verify \
+    --proof claim_period.owp \
+    --events events_dir/ \
+    --range 100..200 \
+    --predicate "schemaHash=abc...123 AND signedBy=def...456"
+```
+
+`--events` is a directory of binary `OndeEvent` records (one event per file, decoded by
+`OndeEventCodec.decodeAuto`, loaded in filename-sorted order). The predicate DSL is a tiny
+`key=<hex>` atoms-joined-by-`AND`/`OR` grammar; AND binds tighter than OR; no parentheses,
+no NOT. The full grammar is in the command's `--help` and in `SPEC_DECISIONS.md` D51.5.
+Output: `PASS (no matching event in N examined)` or `FAIL matching event 0x<hash>`. Exit
+codes 0 / 1 / 2 (input error).
+
+See `SPEC_DECISIONS.md` D51.1 through D51.5 for the architectural framing and the
+explicitly-out-of-scope items (cryptographic non-membership, cross-file enumeration, regex
+predicates).
+
 ---
 
 ## §8 Onde Witness (proprietary, commercial)
@@ -1808,6 +1900,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D-CC | Three-way verifier conformance (Java + Python + WASM) on shared 28-fixture corpus (D-CC1), corpus stays in onde-verify-python (D-CC2), WASM runs via Node.js target not browser (D-CC3), customer-facing byte-identical guarantee in onde-verify README (D-CC4). Closes 09.02.1 / closes the validation-gate cross-impl item before 09.07. | §7.7 |
 | D49 | Multi-party signing extension: REQUIRED_ALL + THRESHOLD event semantics (D49.1, D49.2), canonical preimage extension with multi_party_indicator + additional_signers + optional threshold_required (D49.3, NONE preserves D43.5 byte-identity), signature-list storage layer (D49.4), per-mode verification semantics with binary PASS/FAIL (D49.5), MultiPartyEventSigner + MultiPartySignedEvent.aggregate API in onde-sdk-java-core (D49.6), @OndeProducer.coSigners + thresholdSigners + thresholdRequired annotation surface with synchronous in-process aggregator (D49.7). Closes 09.13. Cross-impl conformance vectors at `onde-verify-python/tests/fixtures/multi-party-vectors.json` (Java + Python; WASM gated to v0.2). | §3.1, §3.3, §3.4, §6.1, §6.2 |
 | D50 | External time anchoring: `external.time-anchor` lifecycle event with RFC 3161 token + chain-head digest + TSA identity + HLC (D50.1), TSA configuration surface with default DigiCert + FreeTSA + customer-TSA endpoints (D50.2), opt-in cadence-driven scheduler with non-blocking TSA-failure handling (D50.3), event-level verification with attribution `external_time_anchor_invalid` and HLC-vs-genTime consistency check (D50.4), bundled-roots + custom + JVM-fallback trust model with revocation deferred to v0.2.0 (D50.5), `onde anchor` CLI commands trigger / status / verify (D50.6). Closes 09.14. Cross-impl conformance vectors gated to Java + Python; WASM v0.1 does not ship RFC 3161 verification (`cross_impl_skip = ["wasm"]`). | §3.7, §3.8, §7.4 |
+| D51 | Enumeration-based proofs of non-existence: model = walk supplied events, filter to HLC range, confirm none match (D51.1, cryptographic non-membership deferred to v0.2.0); five-primitive predicate language `SchemaHashMatches` / `IntendedAfterContains` / `SignedBy` / `PayloadContainsPattern` + `And` / `Or` composition, no NOT, no external resolution (D51.2 — `EventTypeMatches` and `SchemaHashMatches` collapse to one primitive at the implementation level since the on-event field is a 32-byte hash, not a string); `NonExistenceProver.prove(Path, Iterable<OndeEvent>, long, long, NonExistencePredicate)` API (D51.3 — events parameter added vs the prompt's draft signature because the `.owp` does not carry per-event payloads); range-coverage check throws `IllegalArgumentException` rather than returning false-positive PASS on out-of-range queries (D51.4); `onde non-existence verify` CLI with tiny `key=<hex>` AND/OR DSL (D51.5). Closes 09.15. Implemented in `io.onde.verify.nonexistence` (Apache 2.0) + `io.onde.cli.nonexistence` (proprietary). | §7.8 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1943,6 +2036,55 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.9 → v3.0.10 (2026-05-10)**
+
+Patch increment shipping enumeration-based proofs of non-existence per D51.1..D51.5
+(prompt 09.15). On-disk wire format unchanged at every layer (no proto changes, no
+OWP version bump, no `onde-protocol` schema additions). The new surface is purely
+in-memory: a sealed predicate language and an enumeration-based prover that runs
+against an `Iterable<OndeEvent>` the caller supplies alongside the `.owp`.
+
+Substantive work spans two repositories:
+
+- **onde-verify** (Apache 2.0) — new `io.onde.verify.nonexistence` package:
+  `NonExistencePredicate` sealed interface with five primitive records
+  (`SchemaHashMatches`, `IntendedAfterContains`, `SignedBy`,
+  `PayloadContainsPattern`) plus `And` / `Or` composition; `NonExistenceProver`
+  stateless prover with a single `prove(Path, Iterable<OndeEvent>, long, long,
+  NonExistencePredicate)` method; `NonExistenceProof` result record exposing
+  `nonExistenceHolds()`, `predicateMatched`, `eventsExamined`, and
+  `matchingEventHash`. The prover does NOT re-run the `OwpVerifier` pipeline —
+  it only opens the `.owp` to read its `ProofSubject` window for the
+  range-coverage check (out-of-range queries throw `IllegalArgumentException`
+  rather than returning a false-positive PASS — D51.4). Callers MUST run
+  `OwpVerifier` separately before trusting the negative conclusion.
+- **onde-cli** (proprietary) — new `onde non-existence verify` subcommand
+  wrapping the prover. Tiny `key=<hex>` AND/OR predicate DSL parsed by
+  `PredicateParser` (no parser-combinator surface — split-and-tokenize per the
+  prompt's pragmatic guidance). `--events` is a directory of binary `OndeEvent`
+  records decoded by `OndeEventCodec.decodeAuto`, loaded in filename-sorted
+  order. Output: `PASS (no matching event in N examined)` or `FAIL matching
+  event 0x<hash>` plus exit codes 0 / 1 / 2.
+
+Spec changes:
+
+- **§7.8** — new section "Non-existence proofs (D51, v3.0.10)" documenting the
+  predicate language, prover API, verification semantics, and CLI surface. The
+  prompt called for §7.7; that slot is already occupied by the three-way
+  cross-impl conformance section, so non-existence took §7.8 to avoid
+  renumbering.
+- **Appendix B** — D51 row added enumerating sub-decisions D51.1–D51.5.
+- **Appendix D** — this entry.
+
+`OWP_SPECIFICATION.md` unchanged. The on-disk `.owp` envelope already covers
+everything the prover needs from the proof file (the `ProofSubject` window);
+events live alongside the `.owp` in any source the caller trusts.
+
+Out of scope for v0.1.0 (deferred to v0.2.0): cryptographic non-membership
+proofs (sparse Merkle, RSA accumulators), predicate-language extensions beyond
+the v0.1.0 set (regex, structured-payload selectors), cross-file enumeration
+(multiple `.owp` files for one query).
 
 **v3.0.8 → v3.0.9 (2026-05-10)**
 
