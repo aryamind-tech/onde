@@ -4255,6 +4255,112 @@ The bump is a one-line entry in the patch-increment narrative
 referencing D54 and the witness-narrowed scope. The wire format
 is unchanged; the change is purely operational.
 
+### D54.7 — D54.5 closure (prompt 09.07.3, added 2026-05-09): SDK-side has no gRPC seam to wrap
+
+**Decision.** D54.5's deferral assumed the SDK would eventually
+ship an `OndeClient` gRPC client whose calls would need
+Resilience4j retry + circuit-breaker + time-limiter wrappers. The
+09.07.3 reconnaissance pass disproved that assumption: as of
+v0.1.0 there is **no `OndeClient`, no gRPC stub, no
+`ManagedChannel`, and no Resilience4j dependency** in either
+`onde-sdk-java` or `onde-sdk-java-pro`. The SDK integrates with
+`onde-store` in-process via `io.onde.store.producer.ProducerContext`
+(the `EventProducer` in `onde-sdk-java-pro` wraps it directly) and
+persists chain heads through the embedded `EmbeddedChainHeadStore`
+(RocksDB). The only abstraction that names "gRPC" is
+`io.onde.sdk.pro.runtime.EventSink`, whose Javadoc lists "an Onde
+Store node via gRPC" as one of three possible destinations
+alongside Chronicle Queue and a test fixture buffer; no concrete
+gRPC implementation of `EventSink` ships in v0.1.0.
+
+D54.5's literal scope ("wrap `OndeClient` gRPC calls") therefore
+**closes as a no-op** — there is no gRPC call site in the SDK to
+wrap. F-13 is fully RESOLVED at the architectural level: the
+Witness side received Resilience4j hardening in 09.05; the SDK
+side has no transient-failure surface in v0.1.0 because the SDK
+does not perform network I/O.
+
+**Forward-compatible kit.** Rather than fabricate an
+`OndeClient`, 09.07.3 ships a small forward-looking resilience kit
+under `io.onde.sdk.pro.resilience` that customers can opt into
+when they wire a remote `EventSink` (gRPC, HTTP, or otherwise) in
+v0.1.x:
+
+- `DefaultGrpcResilienceConfig` — the Resilience4j defaults from
+  the original 09.05 spec (3 attempts, exponential backoff
+  100 ms × 2.0; 50 % failure threshold, 80 % slow-call threshold,
+  5 s slow-call duration, 30 s open-state, 20-call sliding window,
+  10 minimum calls; 10 s per-call timeout).
+- `RetryableSinkClassifier` — gRPC + IO retryability matrix per
+  D54.8.
+- `ResilientEventSink` — decorator that wraps any `EventSink`
+  with retry + circuit-breaker + per-attempt timeout, mirroring
+  the witness-side `ResilientProofWriter` decorator pattern.
+
+The kit is dormant until a customer wires it; the default
+in-process `EmbeddedChainHeadStore` + direct `ProducerContext`
+path remains unchanged and incurs no resilience overhead.
+
+**Rationale.** The honest closure of F-13 prefers a
+forward-compatible primitive over an invented client: (1) the
+prompt's "Anti-patterns to avoid" rejects bypassing the
+classifier discipline, but the SDK does not even have a network
+call site to misclassify; (2) shipping the kit as a customer-opt-in
+decorator preserves the option to harden a future remote
+`EventSink` without re-litigating the pattern selection; (3) the
+in-process integration model recorded in `onde-sdk-java-pro`'s
+own pom.xml ("retry policies … deferred to post-MVP when a paying
+customer drives the requirement") is preserved unchanged.
+
+### D54.8 — Non-retryable status / exception discipline (SDK side)
+
+**Decision.** `RetryableSinkClassifier` mirrors witness
+`RetryableClassifier` for the SDK's customer-facing resilience
+kit. Retryable: gRPC `UNAVAILABLE`, `DEADLINE_EXCEEDED`,
+`RESOURCE_EXHAUSTED`; `IOException` shapes `TimeoutException`,
+`InterruptedIOException`, `SocketException`,
+`ClosedChannelException`; HTTP 429 + 5xx surfaced as
+`statusCode()`-bearing exceptions (reflective probe — the
+classifier does not depend on any HTTP / gRPC client). Fatal:
+`IllegalArgumentException`, `NullPointerException`,
+`InvalidArgumentException`-shaped causes,
+`FailedPreconditionException`, `PermissionDeniedException`,
+`UnauthenticatedException`, `NotFoundException`, HTTP 4xx other
+than 429.
+
+**Conservative default for unknown exceptions.** Unlike the
+witness classifier (which defaults to retry — appropriate for an
+S3 + Kafka workload where blast-radius is bounded), the SDK
+classifier defaults to **don't retry**. Rationale: the SDK is
+embedded in the customer's application; an unknown exception
+class is more likely a customer-side bug or a contract violation
+than a transient network blip, and silent retry amplifies
+amplification.
+
+### D54.9 — Metrics surface (SDK side)
+
+**Decision.** `OndeMetrics` (D47.6, prompt 09.11) gains three
+counters and one transition-event sink mirroring the original
+prompt 09.05 SDK names:
+
+- `recordSinkRetry(sinkId, outcome)` — outcome ∈
+  {`success`, `failed`}; back-counter is per-sink-id keyed in the
+  same `ConcurrentHashMap` shape as `producerCounters` /
+  `consumerCounters`.
+- `recordSinkCircuitBreakerTransition(sinkId, fromState, toState)`
+  — circuit-breaker state-transition tape (most recent state
+  remembered as a snapshot; cumulative transition count per
+  state-pair retained for auditability).
+- `recordSinkTimeout(sinkId)` — per-attempt timeout counter.
+
+Snapshot record: `SinkStats(retrySuccesses, retryFailures,
+timeouts, circuitState)`; same access pattern as
+`ProducerStats` / `ConsumerStats`. The Spring Boot starter (D47.4
+revised) re-exposes these via Micrometer with `sink_id` tags so
+operators can graph
+`onde_sdk_grpc_retries_total{outcome=…,sink_id=…}` etc., matching
+the original 09.05 metric-name surface.
+
 ## D-WASM — WASM verifier multi-party + anchor closure (prompt 09.07.2, added 2026-05-09)
 
 D-WASM closes F-15 RESIDUAL by porting the D49 multi-party canonical
