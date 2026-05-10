@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Document version:** v3.1.2  
+**Document version:** v3.1.3  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3 and the
@@ -168,6 +168,34 @@ SDK surface (`onde_sdk_grpc_retries_total`, `onde_sdk_grpc_circuit_breaker_state
 the rationale; this paragraph is a documentation update only — no version bump
 because the wire format and the default in-process integration path remain
 unchanged.
+
+The v3.1.3 patch increment (2026-05-10) closes finding F-17 by shipping the production
+default wire-up of D50 external time anchoring on the Store side (D50.7 — D50.12, prompt
+09.07.1.2). `OndeNodeServer.start(...)` now constructs a
+`DefaultStoreChainHeadProvider` over the hosted producer, an
+`HttpStoreTsaClient` that POSTs the RFC 3161 `TimeStampReq` to the configured
+TSA, and a `DefaultStoreAnchorEmitter` that builds the anchor payload via
+`ExternalTimeAnchorCodec.encode(...)` and appends it through the new
+`ProducerContext.writeLifecycleEvent(payload, schemaHash)` API so the resulting
+event lands as an ordinary chain leaf carrying
+`LifecycleSchemaHashes.EXTERNAL_TIME_ANCHOR`. `OndeNodeServerConfig.Builder`
+defaults `timeAnchoring` to enabled with FreeTSA primary + DigiCert fallback at
+24h cadence (D50.8); operators dial the cadence, swap the TSA list, or disable
+anchoring entirely via `.timeAnchoring(...)`. An operator-facing stderr notice
+fires at startup when the bundled defaults are active and stays silent when the
+operator wired a custom TSA list (D50.10). The matching bundled TSA roots in
+`onde-verify`'s `TsaTrustStore.defaultBundledRoots()` were already shipped in the
+v3.0.9 cut (D50.5) and form the production verification surface for D50.8 anchors
+(D50.11). Tests use an in-process `MockTsaServer` (BC TSP token generation behind
+a JDK `HttpServer` on 127.0.0.1) — no test reaches a real TSA endpoint (D50.9).
+Wire format is unchanged: anchors continue to be ordinary chain leaves with the
+same `external.time-anchor` schema hash and the same byte-canonical
+`ExternalTimeAnchor` payload that v3.0.9 verifiers already accept; cross-impl
+conformance vectors at `onde-verify-python/tests/fixtures/anchor-vectors.json`
+remain green. The Phase 9 broader-codec re-audit run as part of this prompt
+(D50.12) confirmed every other lifecycle codec in `onde-protocol` already has a
+production caller EXCEPT `AggregationPartialCodec`, which is logged as a new
+deferred follow-up (F-18) and is NOT in scope for this patch.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
