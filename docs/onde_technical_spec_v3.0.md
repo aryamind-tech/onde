@@ -1266,21 +1266,48 @@ identical PASS/FAIL outcomes against three fixtures:
 - `vector_b_payload_tampered.owp` — payload byte flipped without re-framing, MUST fail at
   `header.h` per OWP §7 step 5.
 
-**v0.1.0 scope.** The WASM verifier is conformant on the full single-segment +
-multi-segment Native Mode corpus (28 cross-impl fixtures, all agreed Java + Python + WASM)
-and additionally ports the D49 multi-party canonical preimage (D-WASM-1) and the D50
-ExternalTimeAnchor codec layer (D-WASM-2) byte-for-byte. The cross-impl conformance vectors
-at `onde-verify-python/tests/fixtures/multi-party-vectors.json` (vectors C, D, E) and
-`anchor-vectors.json` (vectors F, G) execute on the WASM side via the Rust integration
-tests `onde-verify-wasm/tests/multi_party_vectors.rs` + `anchor_vectors.rs`; all three
-implementations agree on the documented `preimage_hex`, `expected_hash`, codec field
-values, and placeholder-token `EXTERNAL_TIME_ANCHOR_MALFORMED` verdict. Full RFC 3161
-TimeStampToken cryptographic verification (D-WASM-3) — TSA signature + cert chain over a
-real operator-supplied token — ships in WASM behind a v0.1.x follow-up; for v0.1.0 the
-WASM verifier surfaces a documented `EXTERNAL_TIME_ANCHOR_INVALID` reason for real-looking
-tokens, directing operators to the Java or Python verifier for full token verification.
-F-15 RESOLVED at the cross-impl conformance contract level — all 5 previously-skipped
-fixtures (3 multi-party + 2 anchor) reach three-way agreement.
+**Verifier roles (v0.1.0 onwards).** The three verifier implementations are NOT
+interchangeable substitutes — they have distinct, complementary roles:
+
+- **Java verifier (`onde-verify`) — AUTHORITATIVE.** Maven Central artefact + shaded CLI
+  jar + GraalVM native-image binary. Full feature surface: every spec section in §4–§9 has a
+  Java implementation. Operators verifying production `.owp` files for legal, audit, or
+  forensic purposes use the Java verifier. Full RFC 3161 TimeStampToken cryptographic
+  verification (TSA signature + CMS cert chain) is implemented here.
+- **Python verifier (`onde-verify-python`) — REFERENCE.** Validation-gate test artefact
+  (per §7.6); not a customer-facing product. Hand-rolled CBOR + protobuf decoders force a
+  careful reading of the spec; the very fact that two independent implementations agree
+  byte-for-byte on the corpus is the core conformance evidence. Full feature surface
+  (matches Java).
+- **WASM verifier (`onde-verify-wasm`) — DEMO.** Marketing-site drag-and-drop
+  demonstration at `verify.aryamind.ma`. Mission: let any prospect or auditor confirm,
+  in their browser with no install and no upload, that an `.owp` is cryptographically
+  intact on the documented corpus. Scope is intentionally narrower than Java / Python:
+  single-segment + multi-segment Native Mode verification, plus the D49 multi-party
+  canonical preimage (D-WASM-1) and D50 ExternalTimeAnchor codec layer (D-WASM-2)
+  byte-for-byte. **Full RFC 3161 cryptographic verification (TSA signature + CMS cert
+  chain) is OUT OF SCOPE for the demo verifier by design** — operators verifying real
+  TSA-issued tokens use the Java or Python verifier. The WASM verifier surfaces
+  `EXTERNAL_TIME_ANCHOR_INVALID` with a documented reason for real-looking tokens,
+  directing the operator to a full verifier.
+
+The cross-impl conformance contract enforces three-way byte-identical PASS/FAIL agreement
+on the shared 28-fixture single-segment + multi-segment corpus and on the additional 3
+multi-party + 2 anchor cross-impl vectors at
+`onde-verify-python/tests/fixtures/multi-party-vectors.json` and `anchor-vectors.json`;
+all three implementations agree on the documented `preimage_hex`, `expected_hash`, codec
+field values, and placeholder-token `EXTERNAL_TIME_ANCHOR_MALFORMED` verdict (executed on
+the WASM side via the Rust integration tests
+`onde-verify-wasm/tests/multi_party_vectors.rs` + `anchor_vectors.rs`). Where the WASM
+demo's narrower scope produces an `EXTERNAL_TIME_ANCHOR_INVALID` verdict that Java /
+Python would resolve to a TSA-signed `VERIFIED`, that divergence is by design and is
+documented in the verdict's reason string.
+
+The verifier-roles split, not a deferred-feature debt, governs the WASM demo's narrower
+crypto surface. Future customer signal (a prospect demanding full RFC 3161 verification
+in-browser without round-tripping to a Java or Python verifier) MAY motivate a v0.1.x
+extension that adopts a wasm32-friendly RFC 3161 / CMS Rust crate; absent that signal,
+no extension is planned.
 
 ### §7.4 Verification result format
 
