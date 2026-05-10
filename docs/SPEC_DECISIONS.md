@@ -3555,3 +3555,202 @@ room for future actions (e.g. `prove --output proof.json` to
 serialise the proof for archival) without breaking the surface.
 The DSL keeps the most common queries inline-able in shell
 scripts; pathological queries fall back to the Java API.
+
+## D52 — Hardware-backed key management via PKCS#11 (prompt 09.16, added 2026-05-09)
+
+D52 adds PKCS#11-backed signing as an opt-in `EventSigner` backing
+for HSM and cloud-HSM deployments. Software-only signing remains the
+default at v0.1.0; hardware-backed signing is a configuration
+switch, never a code change in customer applications. Customers who
+need their producer's private key to never leave a tamper-resistant
+boundary (typical for payments, regulatory archives, multi-party
+custody) wire `signing.type: pkcs11` and the runtime stands up a
+`Pkcs11EventSigner` whose `sign(byte[])` round-trips through the
+HSM via Java's `SunPKCS11` JCA provider.
+
+The architectural surface spans `onde-sdk-java-core` (Apache 2.0)
+for the `Pkcs11EventSigner` primitive and `Pkcs11Config` value
+type, the proprietary Spring Boot starter (`onde-sdk-java-pro-
+spring-boot-starter`) for the auto-configuration glue, the
+proprietary witness/store servers for YAML config wiring, and
+`onde-cli` (proprietary) for HSM-backed key generation and
+inspection commands.
+
+### D52.1 — PKCS#11 backing as an opt-in EventSigner implementation
+
+**Decision.** `Pkcs11EventSigner` is a final class implementing
+`EventSigner`'s contract by holding a `PrivateKey` whose key
+material lives inside an HSM (the `PrivateKey` instance is a
+provider-specific handle obtained via `KeyStore.getKey(alias, pin)`
+on a `KeyStore` of type `"PKCS11"`). The class exposes two factory
+methods:
+
+```java
+public static Pkcs11EventSigner forSlot(
+    Path libraryPath, int slotId, char[] pin, String keyAlias);
+
+public static Pkcs11EventSigner forConfig(Pkcs11Config config);
+```
+
+Both lazy-load the `SunPKCS11` provider on first call (one
+`sun.security.pkcs11.SunPKCS11` instance per (library, slot)
+tuple, kept in a small process-wide cache) so repeated wiring of
+the same HSM slot does not re-register a JCA provider. The PIN
+char array is wiped after `KeyStore.load`. The returned signer
+delegates to the same JCA `Signature.getInstance("SHA256withECDSA",
+provider)` path as the software signer, so signature bytes are
+byte-identical regardless of where the key lives — verifiers do
+not change for D52.
+
+**Rationale.** PKCS#11 via SunPKCS11 is the established Java path
+for HSM integration (every cloud HSM vendor documents it). Bouncy
+Castle's PKCS#11 wrapper (`BCFKS`) was considered but rejected —
+SunPKCS11 covers the SHA256withECDSA-over-P-256 path needed by
+Onde, and adding BCFKS would pull a second JCA provider into the
+core SDK with no concrete capability gain. Customers who need a
+non-SunPKCS11 provider can subclass `Pkcs11EventSigner` or wire a
+custom `EventSigner` bean in the Spring starter — the SDK does not
+foreclose that path.
+
+The signer takes a `PrivateKey` and not a vendor-specific HSM
+session because the public `EventSigner` interface signs with a
+`PrivateKey`. Routing through the standard `Signature` API means
+the signature wire format is unchanged (DER-encoded ECDSA per
+RFC 5480) and a verifier holding only the public key can verify
+without knowing whether the signer was software- or HSM-backed.
+This preserves D-CC (cross-implementation conformance) — a Python
+or Rust verifier verifies HSM-signed events identically to
+software-signed events.
+
+### D52.2 — Configuration model
+
+**Decision.** YAML configuration in Witness, Store, and the Spring
+Boot starter all use the same shape:
+
+```yaml
+identity:
+  signing:
+    type: pkcs11      # or "software" (default)
+    pkcs11:
+      library: /usr/lib/libCryptoki2_64.so
+      slot: 0
+      pin_env: HSM_PIN     # env var name holding the PIN
+      key_alias: onde-producer-key
+```
+
+The PIN is read from an environment variable (`pin_env`) rather
+than carried in the config file. Operators who want to source the
+PIN from a secrets manager wire the env var via their orchestrator
+(Kubernetes Secret, systemd `EnvironmentFile`, Docker secret) —
+the SDK does not bundle a secrets-manager client at v0.1.0.
+
+**Rationale.** Centralising on one YAML shape across all three
+deployment surfaces (Witness, Store, Spring starter) means
+operators learn one config model. The env-var indirection for the
+PIN keeps secrets out of YAML files that may be checked into git
+or read by `cat /etc/onde/*.yml`. An inline `pin_file` path was
+considered but rejected — a file on disk is no more secure than
+the YAML itself, while an env var lives only in the process
+environment and is not paged to disk.
+
+### D52.3 — Key generation in the HSM
+
+**Decision.** A new `onde key gen --pkcs11` CLI subcommand
+generates a fresh ECDSA P-256 keypair inside an HSM and prints the
+public key (PEM) plus the 32-byte SHA-256 fingerprint that
+identifies the key on the chain:
+
+```bash
+onde key gen --pkcs11 \
+    --library /usr/lib/libCryptoki2_64.so \
+    --slot 0 \
+    --pin-env HSM_PIN \
+    --alias onde-producer-key
+```
+
+The private key never leaves the HSM. `onde key info --pkcs11
+--alias <name>` re-reads an existing alias and reports the same
+fingerprint, useful for provisioning workflows that need to
+register the key with a Witness without storing the public key on
+the operator's workstation.
+
+**Rationale.** Generating the key outside the HSM (e.g. with
+`openssl ecparam`) and then importing defeats the point of HSM
+custody — the key would have a window of being on disk in
+plaintext. The `key gen` command therefore drives the HSM's
+on-board key generation via PKCS#11 `C_GenerateKeyPair`, which
+returns a handle but never exposes the private scalar. The public
+key extraction uses the HSM's `C_GetAttributeValue` for
+`CKA_EC_POINT` and is rebuilt as a JCA `ECPublicKey` using the
+P-256 parameters — that public key feeds into
+`KeyFingerprint.fingerprint()` exactly as the software path does.
+
+### D52.4 — Cloud HSM compatibility
+
+**Decision.** Validated targets at v0.1.0:
+
+- AWS CloudHSM (PKCS#11 library `libCloudHsmPkcs11.so`)
+- Google Cloud HSM (PKCS#11 library plugin shipped by GCP)
+- Azure Dedicated HSM (PKCS#11 via vendor library)
+- SoftHSM2 (development / testing)
+
+On-premises HSMs (Thales / Entrust nShield, Utimaco, Yubico HSM,
+Marvell LiquidSecurity) work via their vendor PKCS#11 libraries.
+These are architecturally supported but not validated in v0.1.0
+testing — customers using them get the same code path as the
+validated targets and a documented caveat that vendor-specific
+quirks may surface.
+
+**Rationale.** SunPKCS11 implements the PKCS#11 v2.40 standard,
+which all cloud HSM vendors target. The validated list captures
+the cloud-HSM offerings with the largest installed base; the
+development-time SoftHSM2 path lets every contributor and CI run
+test the integration without provisioning a real HSM. Marking
+on-prem HSMs as architecturally supported (not validated) is
+honest disclosure — we have neither hardware nor budget to
+validate every nShield model in v0.1.0; the path will work but
+the customer's deployment is the first integration test.
+
+### D52.5 — Public API stays clean
+
+**Decision.** The `EventSigner` API surface does not change. A
+customer's application code that calls `eventSigner.sign(preimage)`
+works identically whether the underlying signer is the software
+constructor or `Pkcs11EventSigner.forSlot(...)`. The only
+customer-facing surface for HSM-backing is YAML configuration
+(Spring starter / Witness / Store) and the CLI key-management
+commands.
+
+**Rationale.** This is the most important architectural decision
+in D52. Pushing PKCS#11 specifics into the public API would
+require every Onde customer to know about HSM concerns even if
+they only use software signing. By restricting the HSM
+specifics to configuration and to two factory methods on a
+`Pkcs11EventSigner` class that customers may never need to import,
+the open API stays usable by anyone with a PEM file and the
+proprietary stack absorbs the operational complexity.
+
+### D52.6 — SoftHSM2 testing posture
+
+**Decision.** Tests in `Pkcs11EventSignerSoftHsmTest`,
+`Pkcs11EventSignerWiringTest`, the witness/store config tests for
+the PKCS#11 path, and the CLI `KeyGenPkcs11CommandTest` are gated
+on SoftHSM2 availability via a custom `@EnabledIfSoftHsmAvailable`
+JUnit 5 condition. When SoftHSM2 is installed (`softhsm2-util` on
+PATH), these tests provision an in-memory token, generate a key,
+exercise sign/verify, and tear the token down. When SoftHSM2 is
+absent, the tests are skipped with a clear "SoftHSM2 not
+available" reason and the build still passes.
+
+In-memory unit tests that exercise the configuration parsing,
+factory wiring, error-path handling, and lazy-provider caching
+run unconditionally — they do not need a real PKCS#11 library and
+catch the bulk of regressions before the HSM-bound tests run.
+
+**Rationale.** SoftHSM2 is not part of the standard Maven /
+Java toolchain; requiring it for every contributor's local build
+would slow contribution. Gating the HSM-bound tests means the
+build is green out-of-the-box and CI environments that install
+SoftHSM2 (the `onde-sdk-java` repo's CI image does so) get the
+real-PKCS#11 coverage. The unit-test layer ensures we still catch
+configuration / wiring regressions independently of SoftHSM2.
