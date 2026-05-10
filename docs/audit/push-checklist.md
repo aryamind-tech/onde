@@ -26,16 +26,20 @@ Before pushing anything, confirm each of these holds:
 - [ ] `onde-verify-python/findings.md` has zero OPEN findings other than:
   - F-7 (correctly deferred per D43.4 — producer-restart O(N) Merkle replay,
     customer-signal-driven)
-  - F-17 (deferred follow-up — anchor emitter SPI exists but no production
-    implementation; same anti-pattern as F-16, surfaced post-09.07.1.1)
+  - F-18 (deferred follow-up — `AggregationPartialCodec` has no production
+    caller; same anti-pattern as F-17, surfaced post-09.07.1.2 broader-codec
+    re-audit)
+  - (F-17 RESOLVED 2026-05-10 via 09.07.1.2 — production wire-up of the
+    Store-side anchor scheduler shipped under D50.7-D50.12)
 - [ ] All test suites green locally on each repo (`mvn verify` / `cargo test`
       / `pytest` as applicable per repo)
 - [ ] No `@Disabled` test annotations remaining post-F-16 closure
 - [ ] Cross-impl harness 28/28 three-way agreement
       (`python3 onde-verify-python/tools/run_cross_impl.py`)
-- [ ] Spec at v3.1.2 (filename `docs/onde_technical_spec_v3.0.md` preserved
-      per 09.12 v2; document version header reads v3.1.2)
-- [ ] OWP_SPECIFICATION at v1.1.2
+- [ ] Spec at v3.1.3 (filename `docs/onde_technical_spec_v3.0.md` preserved
+      per 09.12 v2; document version header reads v3.1.3 post-09.07.1.2)
+- [ ] OWP_SPECIFICATION at v1.1.2 (no bump — D50.7-D50.12 are internal
+      wiring; OWP wire format unchanged)
 
 ---
 
