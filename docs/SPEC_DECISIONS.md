@@ -4956,3 +4956,59 @@ version bump expected for §6.2 alignment unless you make a real
 behavioural-spec change") — D47.1c–D47.4c are wiring-fixes inside the
 existing D47 surface, not new architecture.
 
+
+
+### D50.13 — Witness-side anchor scaffolding removed (prompt 09.07.6, F-19 closure, 2026-05-11)
+
+**Decision.** The Witness-side D50 anchor scaffolding shipped in 09.14
+Phase 4 is removed in v0.1.0. The `io.onde.witness.core.anchor`
+package (`AnchorEmitter`, `ChainHeadProvider`, `TsaClient`,
+`HttpTsaClient`, `TimeAnchorScheduler`, `TimeAnchoringConfig`) and
+the `time_anchoring` YAML stanza on `WitnessServerConfig` are
+deleted. v0.1.0 ships external time anchoring **only** on the
+Store-side path (D50.7 — `DefaultStoreAnchorEmitter` wired by
+`OndeNodeServer`).
+
+**Rationale.** F-19 was surfaced by the prompt 09.07.6 comprehensive
+production-wiring audit Phase 2: the Witness-side SPIs were declared
+public and the scheduler was implemented, but no production
+implementation of `AnchorEmitter` / `ChainHeadProvider` existed and
+no production code path constructed `TimeAnchorScheduler` — same
+shape as F-17 was originally surfaced (codec exists, SPI exists,
+production wire-up missing).
+
+Investigation during the audit established that wiring the Witness
+scheduler is structurally blocked at the v0.1.0 OWP file format
+(`OWP_SPECIFICATION.md` v1.1.2): `.owp` files do NOT carry a per-leaf
+`schema_hash` field. On the Store path, the verifier discovers
+`ExternalTimeAnchor` events by walking chain bytes and matching
+`LifecycleSchemaHashes.EXTERNAL_TIME_ANCHOR`. The Witness path
+materialises events as opaque-payload Merkle leaves under a
+file-level signature; there is no on-leaf discriminator the verifier
+can use to surface anchors from a witness file in v0.1.0.
+
+Per the prompt's "either wire it or delete it" rule, and given that
+the wire path requires an OWP format bump (post-MVP, customer-driven
+per the existing v3.0 framing of witness-side enrichments), the
+scaffolding was **deleted** rather than left in place as
+production-shape dead code that misleads readers about the v0.1.0
+trust model. The v3.1.5 spec narrative now reads "periodic anchor
+scheduler in Store" (was "in Witness and Store") with the F-19
+deletion explicitly documented in §2.
+
+**Deletion scope.**
+
+* Six files under `onde-witness/witness-core/src/main/java/io/onde/witness/core/anchor/`.
+* One test under `onde-witness/witness-core/src/test/java/io/onde/witness/core/anchor/`.
+* `time_anchoring` YAML stanza, `toTimeAnchoringConfig()` accessor, and `TimeAnchoringSection` / `TsaEndpointSection` records from `WitnessServerConfig`.
+* `time_anchoring` example block from `onde-witness/examples/sales-demo/witness-config.yaml`.
+
+Spec D50.3 wording ("Witness/Store computes the current chain head")
+stays; it remains accurate as a description of the eventual model
+once a witness OWP format bump lands. The v3.0.9 changelog narrative
+in §2 is the place where v0.1.0 scope is narrowed to Store-only.
+
+Store-side D50.7 wiring untouched. `Rfc3161AnchorVerifier` in
+`onde-verify` remains production-wired via `AnchorCommand` in
+`onde-cli` (the `onde anchor --verify <owp>` path) and is the
+matching verification surface for D50.7-shipped anchors.

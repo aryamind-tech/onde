@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Document version:** v3.1.4  
+**Document version:** v3.1.5  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3 and the
@@ -119,9 +119,12 @@ deferral.
 
 The v3.0.9 patch increment (2026-05-10) adds RFC 3161 external time anchoring (D50 / prompt
 09.14): the `external.time-anchor` lifecycle event type, `Rfc3161AnchorVerifier` in
-`onde-verify`, periodic anchor scheduler in Witness and Store, and the `onde anchor` CLI
-commands. Anchoring is **opt-in** via configuration; chains without anchoring remain
-byte-identical to v3.0.8.
+`onde-verify`, periodic anchor scheduler in Store, and the `onde anchor` CLI commands.
+Anchoring is **opt-in** via configuration; chains without anchoring remain byte-identical to
+v3.0.8. Witness-side anchoring scaffolding shipped with 09.14 was removed in v3.1.5 (F-19,
+prompt 09.07.6) — the v0.1.0 OWP file format has no per-leaf `schema_hash` field, so anchor
+leaves cannot be discovered by the verifier from a witness file; re-introduction is scheduled
+with a witness OWP format bump (post-MVP, customer-driven).
 
 The v3.0.10 patch increment (2026-05-10) adds enumeration-based proofs of non-existence
 (D51 / prompt 09.15): the `io.onde.verify.nonexistence` package in `onde-verify`
@@ -2781,6 +2784,49 @@ intact. No on-disk format change, no wire-format change to existing
 events, no cross-impl harness fixture refresh required.
 
 **Tag.** Not cut in 09.07.1.3. Tagging policy unchanged.
+
+**v3.1.4 → v3.1.5 (2026-05-11) — F-19 closure: witness-side anchor scaffolding removed (prompt 09.07.6, comprehensive production-wiring audit)**
+
+Closes the F-19 finding surfaced by the prompt 09.07.6 comprehensive
+production-wiring audit Phase 2. The witness-side D50 anchor
+scaffolding shipped in 09.14 Phase 4 (`AnchorEmitter`,
+`ChainHeadProvider`, `TsaClient`, `HttpTsaClient`,
+`TimeAnchorScheduler`, `TimeAnchoringConfig` — all under
+`io.onde.witness.core.anchor`) was declared as production-grade SPIs
+but never had production implementations and was never wired into
+`WitnessServerApplication.run(...)`. Same shape as the original F-17
+finding before D50.7 closed it on the Store side.
+
+Inspection during this audit established that wiring the witness-side
+scheduler is structurally blocked at the v0.1.0 OWP file format
+(`OWP_SPECIFICATION.md` v1.1.2): witness output files do NOT carry a
+per-leaf `schema_hash` field, so anchor leaves emitted into the
+Witness pipeline cannot be discovered by `OwpVerifier` or
+`Rfc3161AnchorVerifier` from a witness `.owp` file. The Witness model
+relies on file-level signatures over a Merkle tree of opaque payload
+leaves; the per-event `schema_hash` discriminator that lets the Store
+verifier recognise `EXTERNAL_TIME_ANCHOR` leaves does not exist on
+the witness path.
+
+Per the prompt 09.07.6 rule "either wire it or delete it", and given
+that wiring would require a non-trivial OWP format bump, the
+witness-side scaffolding was **deleted**. v0.1.0 anchoring ships only
+on the Store-side (D50.7) where it is end-to-end verifiable. The
+spec narrative in §2 was updated to read "periodic anchor scheduler
+in Store" (was "in Witness and Store") and to record the F-19
+deletion. Re-introduction is scheduled with a witness OWP format
+bump (post-MVP, customer-driven).
+
+**Files removed.**
+
+* `onde-witness/witness-core/src/main/java/io/onde/witness/core/anchor/` (entire package — 6 files: `AnchorEmitter`, `ChainHeadProvider`, `HttpTsaClient`, `TimeAnchorScheduler`, `TimeAnchoringConfig`, `TsaClient`).
+* `onde-witness/witness-core/src/test/java/io/onde/witness/core/anchor/TimeAnchorSchedulerTest.java`.
+* `time_anchoring` YAML stanza, `toTimeAnchoringConfig()` accessor, and `TimeAnchoringSection` / `TsaEndpointSection` records from `WitnessServerConfig`.
+* `time_anchoring` example block from `onde-witness/examples/sales-demo/witness-config.yaml`.
+
+**Validation.** `onde-witness` `mvn -pl witness-core,witness-server -am test` passes (40 + 32 tests, 1 SoftHSM environment-skip). No cross-repo references to the removed package remained — checked via `grep -rln "import io\.onde\.witness\.core\.anchor"` returning empty. Store-side anchoring (D50.7) untouched.
+
+**Tag.** Not cut in 09.07.6. Tagging policy unchanged.
 
 ---
 

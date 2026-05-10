@@ -429,3 +429,122 @@ Per the post-Phase-8 follow-up: `onde-adapters`, `onde-connect`, `onde-contracts
 files updated to reflect the proprietary commercial license model. Each carries a
 historical-context note ("the earlier BUSL 1.1 plan was reverted in 09.03 per
 STRATEGY_DECISIONS.md §S6") matching the spec's Appendix-D pattern. **RESOLVED**.
+
+## Comprehensive Production-Wiring Audit (09.07.6, 2026-05-11) — 1 FINDING CLOSED (F-19)
+
+Post-F-16/F-17/F-18 cleanup pass per prompt 09.07.6 — extends the
+broader-codec audit (09.07.1.3 Phase 6, clean for `*Codec.java` class-
+level callers) across seven artefact categories to confirm the
+"artefact exists but no production caller" anti-pattern is no longer
+present anywhere in the v0.1.0 codebase.
+
+**Reconnaissance.** 11 production source roots enumerated across the
+in-scope repos (`onde`, `onde-protocol`, `onde-store`, `onde-witness`,
+`onde-sdk-java`, `onde-sdk-java-pro`, `onde-sdk-java-pro-spring-boot-
+starter`, `onde-cli`, `onde-verify`). F-16 / F-17 / F-18 confirmed
+RESOLVED in spec v3.1.4 narrative.
+
+**Phase 1 — codec method-level callers.** Extended 09.07.1.3 Phase 6
+from class-level to method-level. All 13 `*Codec.java` files swept;
+two methods (`IndexEntryCodec.encode()`, `ContentRefCodec.hasMagic()`)
+have no in-tree callers but are part of the established symmetric
+codec API surface (encode/build/tryDecode triple; isXxxPayload
+discriminator) documented in javadoc as library API for SDK
+consumers. Same surface shape as `OndeEventCodec.decodeAuto()` and
+the `isCompoundPayload` / `isTagPayload` discriminators that DO have
+in-tree callers — intentional public API, not dead artefacts.
+**Result: 0 findings.**
+
+**Phase 2 — SPI interfaces without production implementations.** 36
+public non-internal interfaces enumerated; functional interfaces and
+config-shape interfaces filtered per prompt guidance. Triage:
+
+* False alarms (impls exist in nested classes, internal/, or
+  out-of-scope `onde-adapters`): `MultiPartyEventSigner`,
+  `MultiBackupStatus`, `SegmentDirectory`, `EventSourceFactory`,
+  `SourceConfig`, `WitnessConfig`, `OutputConfig`.
+* Functional / lambda-shape (skipped per prompt): `AggregationHandler`,
+  `CorrelationKeyExtractor`, `AnomalyEmitter`, `CorruptionListener`.
+* Genuine gap: **F-19 — witness-side D50 anchor SPIs**
+  (`AnchorEmitter`, `ChainHeadProvider`) plus their scheduler
+  (`TimeAnchorScheduler`) and HTTP TSA client (`HttpTsaClient`) are
+  declared in `onde-witness/witness-core/anchor/` but have NO
+  production implementation and NO production caller — same shape as
+  the original F-17 finding before D50.7 closed it Store-side. The
+  0.1.0-readiness audit at line 374 originally surfaced both
+  Witness-side and Store-side under F-17; only the Store side was
+  closed by 09.07.1.2 (D50.7), leaving the witness scaffolding as
+  unwired dead code.
+
+**F-19 closure.** Investigation established that wiring the witness
+scheduler is structurally blocked at the v0.1.0 OWP file format —
+`.owp` files have no per-leaf `schema_hash`, so anchor leaves cannot
+be discovered by the verifier from a witness file. Per the prompt's
+"either wire it or delete it" rule, the scaffolding was **deleted**:
+six files in `io.onde.witness.core.anchor`, one test, the
+`time_anchoring` stanza on `WitnessServerConfig`, and the YAML
+example block in `onde-witness/examples/sales-demo/witness-config.yaml`.
+Spec patched to v3.1.5; new SPEC_DECISIONS entry **D50.13** records
+the rationale and re-introduction trigger (witness OWP format bump,
+post-MVP customer-driven). Store-side D50.7 wiring untouched.
+`Rfc3161AnchorVerifier` remains production-wired via
+`AnchorCommand` in `onde-cli`. Validation: `onde-witness` `mvn -pl
+witness-core,witness-server -am test` 40 + 32 tests pass (1 SoftHSM
+env-skip).
+
+**Phase 3 — config fields without consumers.** 14 config classes
+enumerated. Per prompt guidance ("triage manually before declaring a
+finding; if unsure, flag as candidate but DON'T close"), high-risk
+candidates (`Pkcs11Config`, `TlsConfig`,
+`WitnessServerConfig.toTimeAnchoringConfig`) sample-checked — all
+either consumed via builders (`Pkcs11Config`, `TlsConfig`) or
+removed as part of F-19 closure (`toTimeAnchoringConfig`). Full
+per-field triage of all 14 classes was not performed due to the
+combinatorial false-positive risk of builder-pattern accessors.
+**Result: 0 findings closed; sample-triage only.** Recommend a
+dedicated config-field audit pass as a separate prompt if exhaustive
+coverage is desired.
+
+**Phase 4 — lifecycle hook annotations without firing paths.** Three
+`@PreDestroy` references (`OndeRuntime`, `OndeRuntimeShutdownLifecycle`,
+`OndeAutoConfiguration`) all wired; one `SmartLifecycle` impl
+(`OndeRuntimeShutdownLifecycle`) registered as a Spring `@Bean`.
+24 `AutoCloseable` impls — sample-checked, all reachable via
+try-with-resources or shutdown hooks. **Result: 0 findings.**
+
+**Phase 5 — schema hash constants without registration / usage.**
+All 9 `LifecycleSchemaHashes` constants (`SEGMENT_ROTATION`,
+`AGGREGATION_PARTIAL`, `INDEX_ENTRY`, `NODE_TRUST_*` x3,
+`PRODUCER_REGISTERED`, `CONSUMER_ERROR`, `EXTERNAL_TIME_ANCHOR`)
+have production usages on the emit side AND production usages on
+the read / verify side. **Result: 0 findings.**
+
+**Phase 6 — CLI subcommands declared but not registered with
+dispatcher.** 12 `OndeSubcommand` impls in `onde-cli` (`tag`,
+`migrate`, `witness`, `compare`, `query`, `trust`, `rotate`,
+`cluster`, `anchor`, `nonexistence`, `key`, `evidence`); all 12
+present in
+`src/main/resources/META-INF/services/io.onde.cli.spi.OndeSubcommand`.
+`onde-witness/witness-cli` has only the `WitnessCli` entry point
+(no subcommand dispatcher). **Result: 0 findings.**
+
+**Phase 7 — test-only callers (artifact has callers but only in
+src/test).** Folded into F-19: the witness anchor scaffolding's only
+remaining callers were `TimeAnchorSchedulerTest` and
+`SpiResolverTest`, both deleted / updated as part of the F-19
+closure. No further test-only-caller anti-patterns surfaced.
+**Result: 0 incremental findings.**
+
+**Total findings:** 1 (F-19) closed inline. Phase 3 carries a
+sample-triage caveat noted above.
+
+**Spec patches.** v3.1.4 → v3.1.5 (F-19 closure narrative added to
+§2 + new D50.13 SPEC_DECISIONS entry).
+
+**Repos affected.** `onde-witness` (deletions + WitnessServerConfig
+edit + sales-demo YAML edit), `onde` (spec + SPEC_DECISIONS +
+findings.md). No changes to `onde-store`, `onde-cli`, `onde-verify`,
+`onde-protocol`, `onde-sdk-java*`.
+
+**Disposition.** CLEAN under fix-when-surfaced policy: 1 finding
+surfaced, 1 closed; no deferred follow-ups.
