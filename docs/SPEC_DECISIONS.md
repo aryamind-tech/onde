@@ -357,7 +357,75 @@ in the changelog and notes any portion of the docx that the
 autonomous run could not safely rewrite (large structural docx
 edits are fragile).
 
-## D20 — SDK / CLI carry-over BUSL dependency on store-server
+## D20 — SDK / CLI carry-over BUSL dependency on store-server — RESOLVED
+
+**Status:** RESOLVED 2026-05-09 (prompt 08.05 verification). The original
+license-boundary breach was closed by two prior prompts; 08.05 confirmed
+nothing further was required and updated this entry.
+
+**How it closed.** Two independent changes resolved the breach without
+needing the `ProducerContext` interface extraction originally planned:
+
+1. **07.06 (SDK split, 2026-05-08).** `EventProducer` (the wrapper that
+   constructed and held `io.onde.store.producer.ProducerContext`) moved
+   from Apache `onde-sdk-java` to proprietary `onde-sdk-java-pro`. The
+   Apache `onde-sdk-java-core` module now has zero `io.onde.store.*`
+   imports — verified via `mvn dependency:tree` (only
+   `ma.aryamind.onde:onde-protocol` + JUnit/AssertJ in the tree).
+2. **09.03 (LICENSE files, 2026-05-08).** `onde-cli` flipped from
+   Apache 2.0 to proprietary commercial per `STRATEGY_DECISIONS.md`
+   §S6. CLI's continued dependency on `io.onde:store-server` is now
+   commercial → commercial — internally consistent, no license-
+   boundary breach.
+
+`onde-sdk-java-pro` (proprietary) and `onde-cli` (proprietary) still
+depend on `io.onde:store-server` directly, which is the intended end
+state — the public Apache surface is `onde-protocol` + `onde-sdk-java-
+core` + `onde-verify`; commercial consumers may freely depend on
+commercial Store types.
+
+**Why we did NOT extract a `ProducerContext` interface to onde-protocol.**
+The 08.05 prompt's Phase 1 anticipated extracting `ProducerContext` as
+a thin Apache interface. Re-recon during 08.05 found this would
+re-introduce surface area in `onde-protocol` for no current consumer
+benefit (no Apache 2.0 caller exists to consume it post-07.06), and
+`ProducerContext`'s static `open(...)` factory wires `SegmentManager`,
+`CasStore`, RocksDB, segment paths, and a `KeyPair` directly — so a
+faithful interface would either need to omit the factory (forcing
+every caller through commercial constructors anyway) or expose
+commercial types in the supposedly-Apache interface. Neither path
+improves on the 07.06 solution. **D41 / PO.03** further narrowed the
+PUBLIC `ProducerContext.segments()` return type to the new
+`SegmentDirectory` interface so even commercial-to-commercial callers
+do not see internal `SegmentManager` types in PUBLIC method
+signatures.
+
+**License-boundary verification (re-run 2026-05-09).**
+
+```
+$ cd onde-sdk-java && mvn -o dependency:tree
+ma.aryamind.onde:onde-sdk-java-core:jar:0.1.0-SNAPSHOT
++- ma.aryamind.onde:onde-protocol:jar:0.1.0-SNAPSHOT:compile
+   +- com.google.protobuf:protobuf-java:jar:3.25.5:compile
+   \- org.bouncycastle:bcprov-jdk18on:jar:1.78.1:compile
++- (test deps only)
+```
+
+Zero `io.onde:store-server` references. Apache → commercial boundary
+is clean.
+
+```
+$ git grep -h "^import io.onde.store" -- onde-sdk-java/src/main
+(no results)
+```
+
+**Reference:** see `onde/docs/findings.md` "08.05 — D20 already resolved
+by 07.06 + 09.03 (2026-05-08)" for the original recon, and SPEC_DECISIONS
+D41 for the related Store API classification work.
+
+---
+
+### Original observation (historical record)
 
 **Observation.** After Remediation 1 v3, `onde-sdk-java` and `onde-cli`
 still depend on `io.onde:store-server` (BUSL) because they directly

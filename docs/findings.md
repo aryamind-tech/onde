@@ -244,6 +244,14 @@ Net D20 status: **RESOLVED**. The compile-time license boundary is clean. SPEC_D
 should record D20 as RESOLVED next time it's touched (deferred since updating
 SPEC_DECISIONS.md is a separate concern).
 
+**RESOLVED 2026-05-09 (prompt 08.05 verification run):** SPEC_DECISIONS.md D20
+updated to RESOLVED with the 07.06 + 09.03 rationale recorded inline; spec patched
+to v3.1.6. License boundary re-verified clean (`mvn -o dependency:tree` in
+`onde-sdk-java`: only `ma.aryamind.onde:onde-protocol`; zero `io.onde:store-server`).
+Import surface re-verified: `onde-sdk-java/src/main` has zero `import io.onde.store.*`
+statements. No code changes in any repo — D20 was already structurally closed by
+07.06 + 09.03 and 08.05 only documents that closure.
+
 The 08.05 prompt's Phase 1 instructions to extract a `ProducerContext` interface to
 `onde-protocol` are **no longer necessary** — the cleaner extraction strategy that
 07.06 chose (move the wrapping consumer code to the proprietary side instead of extracting

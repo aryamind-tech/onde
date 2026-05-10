@@ -1,7 +1,7 @@
 # Onde — Technical Specification
 
-**Document version:** v3.1.5  
-**Date:** 2026-05-10  
+**Document version:** v3.1.6  
+**Date:** 2026-05-11  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3 and the
 v3.0 / v3.0.x point series. Tagging of v3.1.0 is gated on the 09.07 alignment audit
@@ -2827,6 +2827,62 @@ bump (post-MVP, customer-driven).
 **Validation.** `onde-witness` `mvn -pl witness-core,witness-server -am test` passes (40 + 32 tests, 1 SoftHSM environment-skip). No cross-repo references to the removed package remained — checked via `grep -rln "import io\.onde\.witness\.core\.anchor"` returning empty. Store-side anchoring (D50.7) untouched.
 
 **Tag.** Not cut in 09.07.6. Tagging policy unchanged.
+
+**v3.1.5 → v3.1.6 (2026-05-11) — D20 documentation closure (prompt 08.05 verification)**
+
+Closes the long-standing D20 carry-over (Apache `onde-sdk-java` /
+`onde-cli` depending on commercial `io.onde:store-server` at compile
+time) at the SPEC_DECISIONS layer. The boundary breach itself was
+resolved in two earlier prompts and re-verified clean during 08.05;
+this patch only updates `SPEC_DECISIONS.md` D20 from open to RESOLVED
+and bumps the spec version so the closure is auditable in the
+narrative.
+
+How D20 actually closed (recap, no new behaviour in this patch):
+
+1. **07.06 (SDK split, 2026-05-08)** moved `EventProducer` — the
+   wrapper that constructed and held
+   `io.onde.store.producer.ProducerContext` — from the Apache
+   `onde-sdk-java` to the proprietary `onde-sdk-java-pro`. After the
+   split, `onde-sdk-java-core` (Apache 2.0) has zero `io.onde.store.*`
+   imports and depends only on `ma.aryamind.onde:onde-protocol`
+   (re-verified via `mvn -o dependency:tree` during 08.05).
+2. **09.03 (LICENSE files, 2026-05-08)** flipped `onde-cli` from
+   Apache 2.0 to proprietary commercial per
+   `STRATEGY_DECISIONS.md` §S6. The CLI's continued direct
+   dependency on `io.onde:store-server` is now commercial →
+   commercial — internally consistent, no licence-boundary breach.
+
+Why no `ProducerContext` interface was extracted to `onde-protocol`
+(the original D20 plan): post-07.06 there is no Apache 2.0 caller to
+consume it, and `ProducerContext.open(...)` wires `SegmentManager`,
+`CasStore`, RocksDB, segment paths, and a `KeyPair` directly — a
+faithful interface would either omit the factory (forcing every
+caller through commercial constructors) or re-expose commercial
+types in the supposedly-Apache interface. Either path adds public
+API surface to `onde-protocol` for no consumer benefit. D41 / PO.03
+already narrowed `ProducerContext.segments()`'s return type to the
+new `SegmentDirectory` PUBLIC interface so even commercial-to-
+commercial callers do not see internal `SegmentManager` types in
+PUBLIC method signatures.
+
+**Validation.** Tests re-run during 08.05: `onde-sdk-java`
+(28 / 28, 3 SoftHSM environment-skips), `onde-cli` (84 / 84, 1
+skip), `onde-sdk-java-pro` (157 / 157), `onde-store` test counts
+unchanged. `mvn -o dependency:tree` in `onde-sdk-java`: no
+`io.onde:store-server` in the tree.
+
+**Files changed.** `onde/docs/SPEC_DECISIONS.md` (D20 RESOLVED block
+added; original observation retained as historical record),
+`onde/docs/onde_technical_spec_v3.0.md` (this entry + version
+header),
+`onde/docs/findings.md` (08.05 closure record). No code changes
+in any of the nine repos — D20 was already structurally closed by
+07.06 + 09.03. D6-FINDING-1 (the second item the 08.05 prompt
+contemplated) was already RESOLVED at PO.03 / D41 (2026-05-08); no
+further action required for D6 in this patch.
+
+**Tag.** Not cut in 08.05. Tagging policy unchanged.
 
 ---
 
