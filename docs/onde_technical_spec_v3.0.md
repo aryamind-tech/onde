@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Document version:** v3.1.3  
+**Document version:** v3.1.4  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3 and the
@@ -196,6 +196,28 @@ remain green. The Phase 9 broader-codec re-audit run as part of this prompt
 (D50.12) confirmed every other lifecycle codec in `onde-protocol` already has a
 production caller EXCEPT `AggregationPartialCodec`, which is logged as a new
 deferred follow-up (F-18) and is NOT in scope for this patch.
+
+The v3.1.4 patch increment (2026-05-10) closes finding F-18 by shipping the production
+default wire-up of `aggregation.partial` lifecycle emission on the SDK side (D44.8 +
+D44.9, prompt 09.07.1.3). `AggregationProducerProcessor` now fires the new
+`PartialAggregationEmitter` SPI after every persisted checkpoint and once per
+`recover()` replay, with the production default `DefaultPartialAggregationEmitter`
+encoding via `AggregationPartialCodec` and writing through
+`OndeRuntime.emitLifecycle(...)` (the same seam shipped in 09.07.1.1 for the F-16
+closures). Two ordering rules are normative: D44.8 — checkpoint-then-emit
+(emit failures log/meter and continue; the checkpoint is the durable source of truth);
+and D44.9 — replay byte-determinism (a restart that re-emits via `recover()` produces
+a byte-identical `AggregationPartial` proto payload, anchored on the new
+`PartialState.foldedInputHashes()` accessor supplying a deterministic `received_hash`).
+The on-disk RocksDB checkpoint format (D44.5) is unchanged at format version 1; the
+new accessor is derived in-memory from the already-encoded full `OndeEvent` per slot.
+The `Builder.partialEmitter(...)` opt-in defaults to `PartialAggregationEmitter.noop()`
+for backward compat with pre-09.07.1.3 call sites that don't wire a lifecycle chain.
+`AggregationPartialEmissionTest` ships four new tests (one per scenario above plus the
+3-input checkpoint cardinality test); existing 153 SDK pro tests stay green; no
+cross-impl harness fixture refresh required because the wire format of existing events
+is unchanged. Phase 6 broader-codec re-audit run as part of this prompt confirmed every
+lifecycle codec in `onde-protocol` now has at least one production caller.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -623,7 +645,7 @@ type is defined in `onde-protocol` as a proto schema with its own canonical sche
 | Schema       | Schema evolution       | `SchemaEventCodec` registers new schema bytes and binds a schema_hash.        |
 | Tag          | Named checkpoints      | `TagEventCodec` writes `tag.created` (semantic regulatory checkpoints).        |
 | Compromise   | Key compromise         | `KeyCompromiseEventCodec` writes `key.compromised` declarations.                |
-| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration. **SegmentRotation** marks each segment seal and is leaf 0 of the new segment (D43, Q-LE-3). **ExternalTimeAnchor** records an RFC 3161 trusted-timestamp token committing to a chain head (D50.1, v3.0.9). |
+| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration. **SegmentRotation** marks each segment seal and is leaf 0 of the new segment (D43, Q-LE-3). **ExternalTimeAnchor** records an RFC 3161 trusted-timestamp token committing to a chain head (D50.1, v3.0.9). **AggregationPartial** records each in-flight aggregation-window checkpoint emitted by `AggregationProducerProcessor` (D44.5; production wire-up D44.8/D44.9, v3.1.4). |
 | Compound     | Atomic multi-output    | `CompoundEventCodec` packs multiple sub-events under one chain-bound preimage. |
 
 The `schema_hash` for each lifecycle event type is computed once at producer startup as
@@ -1092,6 +1114,37 @@ the consumed input hashes, derives the deterministic idempotency token via
 output event through the producer's dedup-aware pathway. `DeduplicationIndex` (D44.4) ships
 in two implementations: `StoreBackedDeduplicationIndex` (RocksDB cf_dedup, when connected to
 Onde Store) and `EmbeddedDeduplicationIndex` (standalone embedded RocksDB, SDK-only).
+
+**`aggregation.partial` lifecycle emission (D44.5 + D44.8 + D44.9, v3.1.4 — F-18 closure).**
+`AggregationProducerProcessor` emits one `aggregation.partial` lifecycle event per
+checkpoint via the `PartialAggregationEmitter` SPI (default
+`DefaultPartialAggregationEmitter` over `OndeRuntime.emitLifecycle(...)`, the same seam
+D47.1c shipped for the F-16 closure). Two ordering rules are normative:
+
+* **D44.8 — checkpoint-then-emit.** The processor calls `emitPartial(state, receivedHash)`
+  ONLY AFTER `PartialAggregationStore.put(state)` returns successfully. The checkpoint is
+  the authoritative durable state; the lifecycle emission is observation. An emit failure
+  MUST NOT abort the aggregation step — `DefaultPartialAggregationEmitter` logs the
+  failure at `WARNING` and returns normally so the processor continues accepting inputs.
+  This matches the F-17 `external.time-anchor` failure-mode contract (D50.7) and the F-16
+  `consumer.error` halt-asymmetry (D47.2c).
+
+* **D44.9 — restart-replay byte-determinism.** A restart that re-loads the partial from
+  RocksDB and re-emits via `AggregationProducerProcessor.recover()` produces a
+  byte-identical `AggregationPartial` proto payload to the original emission. The
+  determinism is anchored on four fields: `aggregation_id` from
+  `PartialState.correlationKey()`; `received_hash` from the just-arrived event's hash on
+  the live path or from the lex-sorted last folded input hash
+  (`PartialState.foldedInputHashes()`) on the recover path; `waiting_for` derived from the
+  declared input order minus already-folded inputs; and `partial_state` from the internal
+  `OndeEventCodec`-based on-disk encoding (D44.5 — same codec, two transport layers). The
+  guarantee is on the proto payload bytes, NOT on the surrounding `OndeEvent` envelope's
+  HLC; verifier downstream-duplicate detection compares the payload, not the envelope HLC,
+  matching D44.5's recovery-via-replay model.
+
+The `Builder.partialEmitter(...)` method defaults to `PartialAggregationEmitter.noop()` for
+backward compat with pre-09.07.1.3 call sites that don't wire a lifecycle chain. Production
+deployments pass `DefaultPartialAggregationEmitter(declaredInputs, runtime::emitLifecycle)`.
 
 **Persistence interfaces in `onde-sdk-java-core` (D47.3).** `ChainHeadStore` and
 `ConsumerCheckpointer` interfaces live in core (Apache 2.0) — the cycle-break that mirrors
@@ -2312,7 +2365,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D32–D40 | Dual payload mode (PM.01, spec v2.4) | §5 |
 | D41 | Store public API vs internal classification | §9.1 |
 | D43 | Multi-segment Merkle architecture: rotation triggers (D43.1), within-segment anchor semantics (D43.2 R3), byte-identity preservation (D43.5), rotation seam atomicity (D43.6), leaf-prefix path encoding (D43.8), External Mode single-segment scope (D43.9) | §3.7, §4.2, §4.4 |
-| D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7) | §6.2, §9.2, §9.3 |
+| D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7). **F-18 wiring closures (D44.8 + D44.9, prompt 09.07.1.3, 2026-05-10):** `AggregationProducerProcessor` emits `aggregation.partial` after each persisted checkpoint via the `PartialAggregationEmitter` SPI (default `DefaultPartialAggregationEmitter` over `OndeRuntime.emitLifecycle(...)`); checkpoint-then-emit ordering with emit failures isolated (D44.8); replay re-emission produces a byte-identical `AggregationPartial` proto payload via `PartialState.foldedInputHashes()` supplying a deterministic `received_hash` on the `recover()` path (D44.9). Spec patched to v3.1.4. | §3.7, §6.2, §9.2, §9.3 |
 | D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
 | D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
 | D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB; D47.3 amended in v3.0.6.1 / prompt 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method, closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6). **F-16 wiring closures (D47.1c, D47.2c, D47.4c, D47.5c — prompt 09.07.1.1, 2026-05-09):** `OndeRuntime.emitLifecycle(...)` + `OndeAnnotationRegistrar` emit `producer.registered` once per producer-id (D47.1c); `ConsumerDispatcher.halted` + composed registrar reporter emit `consumer.error` AND halt the dispatcher on first handler exception (D47.2c); `OndeRuntime.shutdown()` / `AutoCloseable` + Spring `OndeRuntimeShutdownLifecycle` (`SmartLifecycle` + `DisposableBean`) emit `producer.suspended` per registered producer-id on graceful shutdown (D47.4c); spec §6.2 prose at lines 1056–1059 verified accurate post-fix (D47.5c). No spec version bump — wiring-fixes inside the existing D47 surface, not new architecture. The five `@Disabled` integration tests landed in `onde-sdk-java-pro-spring-boot-starter` (09.07.1) re-enabled and pass green. | §6.2 |
@@ -2678,6 +2731,56 @@ onde-verify-wasm 11/11 Rust unit tests + 33/33 web static-asset smoke checks.
 Spotless and checkstyle clean across all repos.
 
 **Tag.** Not cut in 09.17. Tagging policy unchanged from 09.12 v2.
+
+**v3.1.3 → v3.1.4 (2026-05-10) — F-18 closure: aggregation.partial production wire-up (prompt 09.07.1.3, D44.8 + D44.9)**
+
+Closes the F-18 follow-up surfaced by 09.07.1.2 Phase 9 broader-codec
+re-audit. `AggregationPartialCodec` (`onde-protocol`) gains a
+production caller via the new `PartialAggregationEmitter` SPI in
+`io.onde.sdk.pro.aggregation`, the `DefaultPartialAggregationEmitter`
+production implementation, and the `AggregationProducerProcessor`
+wire-up that fires `emitPartial(...)` after every persisted checkpoint
+and once per replay during `recover()`. The default emitter routes
+through `OndeRuntime.emitLifecycle(...)` — the same seam D47.1c
+shipped for the F-16 closure — keeping all lifecycle event flows
+through one entry point.
+
+Two ordering rules locked at the spec level:
+
+* **D44.8 — checkpoint-then-emit.** `AggregationProducerProcessor`
+  calls `emitPartial(...)` ONLY AFTER `PartialAggregationStore.put(state)`
+  returns successfully. Emit failures log/meter and continue; the
+  checkpoint is the durable source of truth, the lifecycle event is
+  observation. Failure-mode contract identical to F-17 D50.7
+  (anchor emission) and F-16 D47.2c (consumer.error halt-asymmetry).
+
+* **D44.9 — restart-replay byte-determinism.** A restart that
+  re-loads the partial from RocksDB and re-emits via `recover()`
+  produces a byte-identical `AggregationPartial` proto payload to the
+  original emission. Determinism anchors on `aggregation_id` (from
+  `correlationKey()`), `received_hash` (from the just-arrived event
+  on the live path or the lex-sorted last folded input hash via the
+  new `PartialState.foldedInputHashes()` accessor on the recover
+  path), `waiting_for` (declared input order minus already-folded),
+  and `partial_state` (the internal `OndeEventCodec`-based on-disk
+  encoding from D44.5 — same codec, two transport layers).
+
+The on-disk checkpoint format from D44.5 is UNCHANGED — format
+version 1 stays. `PartialState.foldedInputHashes()` is an in-memory
+derived accessor; the hashes are reconstructable on decode because the
+full `OndeEvent` per slot was already encoded.
+
+`AggregationProducerProcessor.Builder.partialEmitter(...)` defaults to
+`PartialAggregationEmitter.noop()` for backward compat — pre-09.07.1.3
+call sites and tests continue to work without passing an emitter.
+
+**Validation.** `onde-sdk-java-pro` test count 153 → 157 (four new
+tests in `AggregationPartialEmissionTest` exercising the four
+contracts above); existing 153 tests stay green; F-16/F-17 wiring
+intact. No on-disk format change, no wire-format change to existing
+events, no cross-impl harness fixture refresh required.
+
+**Tag.** Not cut in 09.07.1.3. Tagging policy unchanged.
 
 ---
 
