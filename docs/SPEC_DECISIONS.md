@@ -4583,3 +4583,146 @@ anything. Making the verification step a documented prerequisite
 (rather than an aside) raises the floor for the customer's own
 operational hygiene and matches the discipline already required
 for the open-layer artefacts (§10.4).
+
+---
+
+# Spec Decisions — F-16 lifecycle event emission wiring (prompt 09.07.1.1, added 2026-05-09)
+
+These four closures (D47.1c, D47.2c, D47.4c, D47.5c) supersede the F-16
+finding from 09.07.1 reconnaissance. F-16 surfaced that the codecs and
+hook callbacks for `consumer.error` and `producer.registered` exist with
+unit-test coverage but no production code path actually invokes them,
+that `ConsumerDispatcher` does not implement halt-and-emit semantics
+specified by D47.2, and that `OndeRuntime` has no shutdown lifecycle
+participation. The five `@Disabled` integration tests landed in
+09.07.1 (Phases 2–3 of `onde-sdk-java-pro-spring-boot-starter`) are the
+acceptance contract; the four closures below land the wiring those tests
+exercise. No spec version bump (the §6.2 prose at lines 1041–1058 is
+unchanged in normative content; the wiring lands so the prose becomes
+truthful rather than aspirational).
+
+## D47.1c — Producer registration emission (closure)
+
+**Decision.** `OndeAnnotationRegistrar.register(Object)` emits a
+`producer.registered` lifecycle event the first time it discovers a
+given `producerId` on a `@OndeProducer`-annotated method. Subsequent
+invocations of `register(...)` for the same `producerId` are idempotent
+— they discover the annotation, count it for the return value, but do
+NOT emit a duplicate event. The emission goes through a new
+`OndeRuntime.emitLifecycle(byte[], byte[])` method that builds + signs
+an `OndeEvent` whose `schemaHash` is
+`LifecycleSchemaHashes.PRODUCER_REGISTERED` and whose `payload` is the
+`RuntimeLifecycleCodec.encodeRegistered(...)` output, then hands the
+event to the configured `EventSink`. `parentHash` is `EventHash.GENESIS`
+because the lifecycle stream is detached from the data chain at v0.1.0
+— a future closure under D47.4 may persist a real lifecycle chain head
+once `OndeRuntime` gains a separate lifecycle `ChainHeadStore`, but the
+v0.1.0 emission contract is "the sink sees a signed
+`producer.registered` event" rather than "the lifecycle chain has
+incremental hash linkage".
+
+**Rationale.** The 09.11 wiring stopped at "discover and count"; the
+acceptance test added in 09.07.1
+(`producerRegisteredEmittedOnFirstInvocation`,
+`producerRegisteredEmittedOnceAcrossMultipleInvocations`) requires
+exactly-once emission per producer-id across multiple `register(...)`
+calls. Idempotency via a synchronised `emittedRegistrations` set on the
+registrar (rather than via a duplicate detector inside the runtime)
+keeps the "emit once per registration call" boundary at the layer that
+owns annotation discovery. The genesis-parent simplification matches
+the existing `LifecycleEventCapture`-driven test contract — the v0.1.0
+lifecycle events are observed at the sink, not chained against the
+producer's data head; a real lifecycle-chain implementation belongs
+post-v0.1.0 alongside a dedicated `LifecycleChainHeadStore`.
+
+## D47.2c — Halt-and-emit consumer semantics (closure)
+
+**Decision.** `ConsumerDispatcher` gains an `AtomicBoolean halted`
+field. `onEvent(...)` checks `halted` before dispatching; if set, the
+method returns immediately without delivering the event. The single
+existing `errorReporter` field stays in place (no breaking signature
+change to `withErrorReporter(BiConsumer)`), but invocation of the
+reporter ALSO sets `halted=true` so subsequent `onEvent(...)` calls
+no-op. The dispatcher remains effectively dead after the first error —
+halt is one-way, not recoverable, per the prompt's anti-pattern
+guidance. The error reporter callback signature (`BiConsumer<OndeEvent,
+Throwable>`) is unchanged; the registrar's wiring composes a single
+reporter that does both metric increment AND `consumer.error` emission
+(see D47.2c-emission below).
+
+**D47.2c-emission.** `OndeAnnotationRegistrar.registerConsumer(...)`
+composes a single error reporter that fires the existing metric counter
+(`runtime.metrics().recordConsumerError(consumerId)`) AND emits a
+`consumer.error` lifecycle event built via
+`RuntimeLifecycleCodec.encodeError(...)`. The event uses
+`LifecycleSchemaHashes.CONSUMER_ERROR` as `schemaHash` and the
+codec-encoded `ConsumerError` proto bytes as `payload`. The reporter
+catches Throwable from each step so a metric exception never blocks
+emission and an emission exception never blocks the metric (the
+dispatcher's existing `addSuppressed` semantics handle reporter
+exceptions cleanly).
+
+**Rationale.** The 09.11 wiring left a TODO comment in the registrar
+("Phase 7 will additionally emit a consumer.error lifecycle event")
+that was never realised. Halt-and-emit is the D47.2 contract: a
+consumer that throws is a corrupted state, not a recoverable flake;
+continuing to deliver events into a known-broken handler would silently
+double-count failures and pollute the lifecycle log with redundant
+`consumer.error` entries for the same root cause. The composed
+reporter (rather than a `List<BiConsumer>`) keeps the dispatcher's
+public API unchanged — adding a multi-reporter list to
+`ConsumerDispatcher` would have rippled through every existing test
+that uses `withErrorReporter(BiConsumer)` directly.
+
+## D47.4c — Shutdown lifecycle participation (closure)
+
+**Decision.** `OndeRuntime` implements `AutoCloseable` and exposes a
+`shutdown()` method (also called by `close()`). `shutdown()` iterates
+the set of producer-ids that have been registered through
+`OndeRuntime.markProducerRegistered(...)` (called from the new
+`emitLifecycle` path in D47.1c) and emits a `producer.suspended`
+lifecycle event for each. The `producer.suspended` event uses the
+LifecycleEvent oneof envelope (`LifecycleEvent.suspended`) wrapping a
+`ProducerSuspended` proto with reason="SHUTDOWN" and
+last_event_hash=zeros (v0.1.0 simplification — the runtime does not
+currently materialise per-producer chain heads at shutdown time;
+operators read `last_event_hash` from the data chain when they need it,
+not from the suspend event). The `schemaHash` is the SHA-256 of the
+`LifecycleEvent` proto descriptor (computed once at runtime
+construction). `shutdown()` is idempotent — a second call is a no-op.
+The Spring Boot starter's `OndeAnnotationRegistrar` (held as a bean)
+gains a `@PreDestroy` method that calls `runtime.shutdown()`.
+
+**Rationale.** The acceptance test
+`producerSuspendedEmittedOnGracefulShutdown` requires the runtime to
+fire a suspend event when the application shuts down cleanly. Without
+this, downstream consumers cannot distinguish "producer is paused" from
+"producer crashed" — the spec's whole point of having a separate
+suspend vs. decommission vocabulary. The `LifecycleEvent` envelope
+wrapping is the established v0.1.0 convention used by `LifecycleApiImpl`
+(`suspend(...)`, `resume(...)`, etc.) — re-using that envelope keeps
+verifier-side parsing identical for shutdown-driven suspends and
+operator-driven suspends. The empty `last_event_hash` is documented in
+the codec call site as a v0.1.0 simplification for the registrar-driven
+emission path; richer hash tracking is post-v0.1.0 work.
+
+## D47.5c — Spec §6.2 prose alignment (closure verification)
+
+**Decision.** Spec §6.2 prose at lines 1056–1059 of
+`docs/onde_technical_spec_v3.0.md` ("an error reporter that emits
+`consumer.error` lifecycle events when the developer's method throws
+(Phase 7 of 09.11)") becomes accurate as soon as D47.2c lands. No prose
+change required. Appendix B's D47 row is extended with a closure note
+referencing D47.1c–D47.4c. No spec version bump (no behavioural-spec
+change — the change is "the wiring described in §6.2 now exists in
+production code rather than as a deferred-to-Phase-7 hook").
+
+**Rationale.** The §6.2 prose was always written assuming the wiring
+existed; F-16 surfaced that the prose ran ahead of the wiring. With the
+wiring landed, the prose becomes truthful retroactively — no edit
+needed. The Appendix B closure note documents the gap-closure history
+for future auditors. Spec stays at v3.1.2 per prompt instructions ("no
+version bump expected for §6.2 alignment unless you make a real
+behavioural-spec change") — D47.1c–D47.4c are wiring-fixes inside the
+existing D47 surface, not new architecture.
+
