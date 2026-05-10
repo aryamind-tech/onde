@@ -1250,6 +1250,15 @@ identical PASS/FAIL outcomes against three fixtures:
 - `vector_b_payload_tampered.owp` — payload byte flipped without re-framing, MUST fail at
   `header.h` per OWP §7 step 5.
 
+**v0.1.0 scope (per F-15 in `onde-verify-python/findings.md`).** The WASM verifier ships with
+full conformance on the single-segment + multi-segment Native Mode corpus (28 cross-impl
+fixtures, all agreed Java + Python + WASM at audit time). Multi-party signing (D49) and
+external time anchoring (D50) verification land in WASM post-0.1.0; the corresponding
+multi-party (3) and anchor (2) cross-impl fixtures declare `cross_impl_skip = ["wasm"]` for
+v0.1.0. The Java + Python verifiers are conformant on the full corpus including these
+extensions. This scope is documented in `onde-verify-wasm/README.md` and surfaced in the
+prompt 09.07 alignment audit (`onde/docs/audit/0.1.0-readiness.md`).
+
 ### §7.4 Verification result format
 
 The `VerificationResult` proto inside `OndeWitnessProof.verification` carries a per-axis
