@@ -1964,6 +1964,39 @@ detached GPG signature using the same release key (§10.4).
 The public GitHub repos for commercial modules exist for SCM linkage from the commercial
 license agreement, NOT as a self-service download channel.
 
+#### §10.2.1 Operator tooling (onde-cli) delivery
+
+The proprietary `onde-cli` jar reaches operators through three distribution channels per
+D55 (closes M2):
+
+1. **Embedded in container images.** `onde-cli` ships at `/opt/onde/bin/onde-cli.jar`
+   inside the `witness-server` and `store-server` container images. Operators invoke via
+   `kubectl exec` or `docker exec`. This is the canonical path for cluster operators who
+   already have shell access.
+
+2. **Standalone signed jar in delivery package.** Customer delivery packages include
+   `cli/onde-cli-{version}.jar` plus its detached PGP signature
+   `cli/onde-cli-{version}.jar.asc`. Suitable for audit workstations, multi-region or
+   multi-cluster operators, jump / bastion hosts, and air-gapped environments where shell
+   access to the running container is intentionally restricted.
+
+3. **Customer-internal Maven repository.** Customers operating their own Maven
+   infrastructure (Nexus, Artifactory, GitHub Packages with authentication) MAY publish
+   `onde-cli` internally from artefacts shipped in the delivery package. Aryamind does not
+   manage this; it is customer infrastructure.
+
+Customers SHOULD verify standalone jars (Channel 2) via GPG signature before use. The
+signing key fingerprint is the Aryamind release key recorded in §10.4 and additionally
+documented in `SIGNING_KEY.txt` at the root of each delivery package. Per D55.3, GPG
+verification is treated as a documented prerequisite for `onde-cli` rather than an aside:
+customers running anti-fraud evidence infrastructure should verify their tooling integrity
+on every install.
+
+D55.2 records the recommended channel per customer profile (single-cluster Witness ⇒
+Channel 1; multi-cluster, audit workstation, forensic laptop, air-gapped ⇒ Channel 2;
+established internal Maven ⇒ Channel 3). Channels 1 and 2 are the canonical v0.1.0
+delivery paths; Channel 3 is documented for completeness.
+
 ### §10.3 Explicit non-distribution
 
 Three rules locked in `STRATEGY_DECISIONS.md` §S10:
@@ -1974,7 +2007,11 @@ Three rules locked in `STRATEGY_DECISIONS.md` §S10:
 - **No Maven Central for commercial modules.** The proprietary `io.onde:store-server`,
   `io.onde:onde-cli`, `io.onde:onde-sdk-java-pro`,
   `io.onde:onde-sdk-java-pro-spring-boot-starter`, `io.onde:witness-server`, and
-  `io.onde.adapters:adapters-*` artefacts are NOT published to Maven Central.
+  `io.onde.adapters:adapters-*` artefacts are NOT published to Maven Central. The
+  `io.onde:onde-cli` artefact specifically reaches operators via the channels documented
+  in §10.2.1 (container-embedded, standalone signed jar, or customer-internal Maven) — the
+  same "no Maven Central for proprietary artefacts" rule that governs `store-server`,
+  `witness-server`, and `onde-sdk-java-pro` applies uniformly.
 - **No public-tier free download of commercial modules.** The commercial repos exist on
   GitHub for SCM, audit, and reference under NDA — never as a binary delivery channel.
 
