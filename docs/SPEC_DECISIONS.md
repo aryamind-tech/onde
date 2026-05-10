@@ -3137,3 +3137,184 @@ without all signatures arriving (async case, deferred).
 the runtime composable: a developer who needs distributed signing
 can build an async coordinator on top of `MultiPartyEventSigner`
 without the annotation runtime constraining the design.
+
+## D50 — External time anchoring (prompt 09.14, added 2026-05-09)
+
+D50 introduces externally-verifiable time bounds for Onde chains by
+embedding RFC 3161 trusted-timestamp tokens as ordinary lifecycle
+events. Anchoring is **opt-in** and produces no change to chains
+that don't enable it; default behavior is byte-identical to v3.0.8.
+
+The architectural surface spans `onde-protocol` (Apache 2.0) for the
+new `external.time-anchor` lifecycle event type, `onde-verify`
+(Apache 2.0) for RFC 3161 token verification, `onde-witness` and
+`onde-store` (proprietary) for the periodic anchor scheduler, and
+`onde-cli` (proprietary) for operator commands. Cross-impl fixtures
+in `onde-verify-python` enforce wire-level agreement on anchor
+verification between Java and Python verifiers; WASM v0.1 does not
+ship RFC 3161 verification and is excluded via
+`cross_impl_skip = ["wasm"]`.
+
+### D50.1 — `external.time-anchor` lifecycle event
+
+**Decision.** A new lifecycle event type recording an external
+trusted timestamp anchored to a specific chain hash:
+
+```protobuf
+message ExternalTimeAnchor {
+  bytes  anchored_chain_hash = 1;  // SHA-256 chain head at anchor time
+  bytes  rfc3161_token       = 2;  // DER-encoded TimeStampToken
+  string tsa_identity        = 3;  // human-readable TSA identifier
+  int64  anchored_hlc        = 4;  // HLC at anchor time
+  reserved 100 to 127;
+}
+```
+
+The schema-hash is registered in {@code LifecycleSchemaHashes}
+(SHA-256 over the {@code DescriptorProto} bytes — the same algorithm
+used for every other lifecycle type). Events are emitted as ordinary
+chain leaves by Witness or Store on the producer's normal chain;
+they are NOT a separate sidechain. The parent_hash and chain
+position commit the anchor to a specific point in chain history.
+
+**Rationale.** Anchors are time bounds for "everything that came
+before this point" — they belong IN the chain, not next to it.
+Treating them as lifecycle events reuses the entire existing chain
+construction (signed, hash-chained, segment-rotation aware) without
+any new on-disk format. The new schema_hash is the only
+discriminator a verifier needs to recognize an anchor leaf.
+
+### D50.2 — Trusted Timestamping Authority configuration
+
+**Decision.** v0.1.0 ships with a default-configurable list of
+trusted TSAs:
+
+- DigiCert TSA (commercial; free for moderate volume)
+- FreeTSA.org (community; suitable for development)
+- Customer-provided TSA (for regulated deployments with
+  internal/contracted TSAs)
+
+Configuration surface (Witness/Store node config):
+
+```yaml
+time_anchoring:
+  enabled: true
+  tsa_endpoints:
+    - url: "http://timestamp.digicert.com"
+      identity: "DigiCert SHA-256 RSA4096 TSA"
+    - url: "https://freetsa.org/tsr"
+      identity: "FreeTSA"
+  cadence: PT1H   # ISO 8601 duration; default 1 hour
+  redundancy: 1   # number of TSAs to anchor with per cadence cycle
+```
+
+**Rationale.** Multiple TSAs is mandatory for production: a single
+TSA outage must not become an Onde-chain liveness event. The
+redundancy knob lets operators trade off cost vs. resilience without
+code changes. Customer-provided TSAs are explicitly supported —
+regulated deployments often have a contracted internal TSA.
+
+### D50.3 — Anchor cadence and rotation
+
+**Decision.** Default cadence: 1 hour, ISO-8601-configurable per
+producer / per chain. On each cadence tick:
+
+1. Witness/Store computes the current chain head for the producer.
+2. Requests an RFC 3161 timestamp token from each configured TSA
+   (count = `redundancy`), with the timestamped digest = SHA-256 of
+   the chain head bytes.
+3. Constructs an `ExternalTimeAnchor` event for each token.
+4. Appends the events to the producer's chain (chained, signed by
+   the producer normally — no special signature path).
+
+If a TSA is unreachable on a tick, the failure is logged and the
+tick continues with the remaining TSAs; chain writes are NEVER
+blocked on TSA availability. If ALL configured TSAs fail on a tick,
+the cycle skips and a warning is emitted; the next tick retries.
+
+**Rationale.** Chain integrity must not depend on TSA liveness.
+Anchors are an evidence layer ON TOP of the chain; the chain still
+provides its own internal time ordering (HLC + monotonic seq) and
+its own integrity (signatures + hash-chain) without the anchor.
+Anchors strengthen the temporal forensics surface; they are not
+required for chain validity.
+
+### D50.4 — Verification semantics
+
+**Decision.** For each `ExternalTimeAnchor` event a verifier
+encounters, it MUST:
+
+1. Validate the RFC 3161 token's signature against the TSA's
+   trusted public certificate (per RFC 3161 §2.4.2).
+2. Confirm the timestamp token's `messageImprint` digest matches
+   `anchored_chain_hash` byte-for-byte.
+3. Confirm the timestamp token's `genTime` is consistent with
+   surrounding events' HLC — i.e. `genTime` falls within
+   `[hlc(parent), hlc(next-leaf)]` interpreted as wall-clock
+   (HLC physical part), with a configurable skew window
+   (default ±5 minutes) to absorb clock drift.
+
+A failed anchor verification produces an event-level FAIL with
+attribution `external_time_anchor_invalid`. Per-event semantics
+mirror existing per-event signature failure (D49.5): the failing
+event is invalid; the chain itself remains as valid as its other
+events allow. Other anchor events on the same chain are verified
+independently — one bad anchor does not invalidate other anchors.
+
+**Rationale.** Treating anchor failure as an event-level failure
+(not a chain-level failure) preserves the principle that a tampered
+or malformed leaf invalidates only itself. Customers using anchors
+for fraud forensics need the verifier to surface "this anchor is
+bogus" alongside "the rest of the chain is fine" — the binary
+chain-PASS/FAIL of OWP §7 is preserved by reporting the per-event
+failure inside the existing `events[*].verification` axis.
+
+### D50.5 — TSA trust model
+
+**Decision.** v0.1.0 verifier trust resolution follows three
+sequential strategies:
+
+1. Bundled well-known TSA roots in `onde-verify` resources
+   (DigiCert, Sectigo, GlobalSign, FreeTSA — current root certs as
+   of v0.1.0 release).
+2. Custom trust roots loaded from configuration
+   (`verify.tsa_trust_roots = [/path/to/cert.pem, ...]`) — required
+   for customer-provided TSAs.
+3. JVM/system certificate store fallback for unknown TSAs, with a
+   warning surfaced in the `VerificationReport` analysis section.
+
+Out of scope for v0.1.0: CRL/OCSP revocation checking. Verifiers
+MUST validate the cert's notBefore/notAfter window against the
+token's genTime and reject expired signing certs; live revocation
+checking is deferred to v0.2.0.
+
+**Rationale.** Bundled roots cover ~95% of real deployments without
+operator configuration; the customer-trust-roots path covers the
+regulated-deployment case; the JVM fallback prevents the verifier
+from being a brick wall for unknown-TSA tokens that a customer may
+nevertheless want to inspect (with appropriate warning visibility).
+Deferring revocation checking is consistent with the v0.1.0 scope of
+RFC 3161 — full PKI lifecycle management is its own roadmap item.
+
+### D50.6 — CLI commands
+
+**Decision.** `onde-cli` adds three commands:
+
+- `onde anchor --producer=<id>` — manually trigger an immediate
+  anchor for the producer's current chain head (uses configured
+  TSA list and redundancy).
+- `onde anchor --status --producer=<id>` — show the last N
+  anchors for the producer and each anchor's verification status
+  (PASS / FAIL with reason).
+- `onde anchor --verify <owp_file>` — verify all
+  `ExternalTimeAnchor` events in the supplied OWP proof file,
+  reporting per-anchor PASS/FAIL.
+
+**Rationale.** Three commands cover the operator lifecycle: trigger
+an anchor on demand (e.g. immediately before exporting an OWP for an
+audit), inspect anchor history, and verify anchors in a proof file
+without re-running the full OWP verification pipeline. The
+`--verify` mode is a convenience over the existing `onde verify`
+flow which already returns anchor-verification results inside its
+report — operators who want only the anchor view get a focused
+command.
