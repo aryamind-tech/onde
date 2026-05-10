@@ -3790,3 +3790,334 @@ but execution-time ordering (D49–D52 individually shipped first, then
 surfaces while consolidating, it is logged as a finding for the
 09.07 alignment audit rather than resolved here (per 09.12 v2
 anti-pattern rule "Don't add new architectural decisions in 09.12").
+
+
+## D53 — Evidence summary presentation layer (prompt 09.17, added 2026-05-09)
+
+D53 introduces a presentation layer over the existing
+`VerificationReport` so that `.owp` proof files surface as
+forensic-grade **evidence summaries** rather than as developer
+JSON output. The fifth-review synthesis flagged this as the
+highest-leverage product work for the evidence-infrastructure
+positioning: buyers (forensic accountants, attorneys, internal
+auditors) will see this output during pilots, and the visual
+quality directly affects perceived credibility.
+
+The architectural surface spans `onde-verify` (Apache 2.0) for
+the single-file `EvidenceSummary` rendering API, the
+`onde-verify` CLI for an opt-in `--summary html|pdf|both` flag,
+`onde-verify-wasm/web` for the browser presentation upgrade,
+and `onde-cli` (proprietary) for multi-file evidence-package
+bundling with chain-of-custody metadata.
+
+### D53.1 — Evidence summary as a parallel verifier output
+
+**Decision.** The existing `VerificationReport` record stays the
+machine-readable, developer-facing verifier output (consumed via
+the `--json` CLI flag and via the embedding library API). A
+parallel **`EvidenceSummary`** record carries the same
+verification data shaped for non-developer audiences:
+
+```java
+public record EvidenceSummary(
+    String fileName,
+    byte[] fileSha256,
+    Instant generatedAt,
+    String verifierIdentity,
+    Status status,
+    ChainOfCustody custody,
+    List<CryptographicCheck> checks,
+    List<EventManifestEntry> manifest,
+    String trustModelStatement,
+    Footer footer) { ... }
+```
+
+Two delivery modes ship at v0.1.0: HTML (browser-renderable,
+printable) and PDF (server- or CLI-generated, suitable for
+attachment to legal/regulatory submissions). Both convey the
+same content; format is buyer preference.
+
+**Rationale.** Keeping the developer-facing `VerificationReport`
+as the source of truth and a separate `EvidenceSummary`
+projection over it means the underlying verification logic stays
+unchanged (single code path, single test surface) while the
+presentation layer can evolve independently. The split mirrors
+the model/view separation that audit-grade reporting tools (XBRL
+viewers, EDGAR PDFs) already use.
+
+### D53.2 — Evidence summary content structure
+
+**Decision.** Six sections, in order:
+
+1. **Header** — document title "Cryptographic Evidence Summary",
+   `.owp` filename + SHA-256 of the file, generated-at ISO 8601
+   UTC timestamp + verifier identity, status indicator
+   (VERIFIED / TAMPERED / INCOMPLETE) with prominent visual
+   weighting.
+2. **Chain of custody** — producer key fingerprint (full hex with
+   8-char prefix), producer key registration timestamp if known,
+   number of events covered, HLC range start → end with UTC time
+   bounds from anchors if present, external time anchors (TSA
+   identity + anchored time + chain hash) if any.
+3. **Cryptographic verification** — chain integrity PASS/FAIL
+   with first-failure event hash on FAIL, signature verification
+   per signature with attribution on FAIL, Merkle proof
+   verification PASS/FAIL, multi-party verification per signer if
+   applicable, time anchor verification per anchor if applicable.
+4. **Event manifest** — per-event row (event hash, parent hash,
+   schema hash, HLC, signer fingerprint). Collapsed by default in
+   HTML, appendix in PDF. Optional payload preview (first N bytes
+   hex) when `--include-payload-preview` is set.
+5. **Verification trust model** — short stable English paragraph
+   explaining what the summary verifies and how; closes with a
+   pointer to the open verifier (`onde-verify` GitHub repo) and
+   `verify.aryamind.ma`.
+6. **Footer** — verifier version, cryptographic suite identifier
+   (`ECDSA-P256-SHA256`), spec version (`OWP_SPEC v1.x.y`,
+   `Onde technical spec v3.1.x`).
+
+**Rationale.** Six sections, header → custody → checks →
+manifest → trust → footer, is the structure forensic accountants
+and SEC-filings reviewers expect from chain-of-custody documents
+(NIST SP 800-86 §3 and §4 informally). Departing from the
+expected structure makes the document feel "off" without the
+reader being able to articulate why; matching it makes the
+document feel routine.
+
+### D53.3 — Visual design discipline (forensic, not product)
+
+**Decision.** The summary is "evidence-grade" presentation. Hard
+rules:
+
+- Serif typography for body (Times New Roman / Georgia / DejaVu
+  Serif fallback). Sans-serif acceptable only for tabular column
+  headers if it improves legibility.
+- Conservative palette: dark text on white. Color reserved for
+  status indicators only — green for PASS, red for FAIL — never
+  decorative.
+- Tabular data in actual `<table>` elements with row borders, not
+  `<ul>` bullet lists.
+- Cryptographic hashes in monospace, grouped 4-byte hex (8 hex
+  chars then space) for readability.
+- Page breaks (`page-break-before: always` for PDF) at major
+  section boundaries.
+- Print-friendly layout: no background colors that disappear in
+  black-and-white printing; status conveyed via text + symbol +
+  color (✓ / ✗ glyphs alongside the words PASS / FAIL).
+
+Hard prohibitions:
+
+- No marketing copy or branding flourishes.
+- No promotional language ("powered by," "enterprise-ready,"
+  "trusted by").
+- No emoji or decorative symbols. ASCII checkmarks (✓ / ✗) are
+  acceptable in status only.
+- No color-only status indicators.
+- No modern dashboard aesthetics: no gradients, no drop shadows,
+  no rounded corners, no hover effects, no animation. These
+  signal "product UI," and product UIs are not evidence.
+
+**Rationale.** The summary is the literal artifact a forensic
+accountant or attorney works with during a fraud investigation.
+If it looks like a developer artifact, it will be evaluated as
+one; if it looks like an evidence package, it will be evaluated
+as one. The conservative aesthetic is not an accident — it is
+the same convention SEC filings, court filings, and audit
+opinions follow because the audience expects it.
+
+### D53.4 — Browser verifier upgrade (verify.aryamind.ma)
+
+**Decision.** The verifier site (`onde-verify-wasm/web/`)
+upgrades from a developer-flavoured "drop file → see VERIFIED ✓
++ check rows" panel to:
+
+- Drop area unchanged.
+- Result panel renders the same six-section evidence summary
+  (D53.2) inline post-verification, using the conservative
+  styling of D53.3.
+- A **"Print / Save as PDF"** button triggers the browser's
+  native print dialog scoped to a `@media print` stylesheet that
+  hides chrome (drop area, header navigation) and renders only
+  the summary. Browsers (Chrome, Firefox, Safari, Edge) all
+  expose "Save as PDF" from the print dialog; this is the most
+  robust path to PDF without bundling a JS PDF library.
+- A **"Copy summary URL"** button generates a permalink
+  containing only the file SHA-256 hash so an independent party
+  can reproduce the same summary by re-uploading the same `.owp`
+  file. The site does not store the file or the summary; the URL
+  is a hash-anchor reference.
+- A verifier metadata footer (WASM verifier version, build hash,
+  spec version) for auditor reproducibility.
+
+**Rationale (PDF generation choice).** Three options were
+considered for the "Download PDF" button: (a) browser print to
+PDF via `@media print`, (b) bundling `pdf-lib` to construct a
+PDF in JavaScript, (c) a small server endpoint that runs the
+Java PDF renderer. (a) was chosen because it requires no
+additional bundle weight, leverages the browser's
+already-correct font/page-breaking engine, and produces a PDF
+that matches what the user sees on screen byte-for-byte. (b)
+duplicates the rendering pipeline and would drift from the
+server-side OpenHTMLToPDF output. (c) violates the
+no-server-dependency commitment of the open verifier.
+
+The trade-off: browser print-to-PDF requires one extra click
+(Print → Save as PDF) versus a one-click bundled approach. The
+documentation and button label are explicit ("Print / Save as
+PDF") to set expectations.
+
+### D53.5 — CLI evidence package bundling
+
+**Decision.** `onde-cli` (proprietary) ships a new top-level
+command `evidence-package`:
+
+```bash
+onde evidence-package \
+    --output investigation_2026_q1.zip \
+    --proofs claim_jan.owp,claim_feb.owp,claim_mar.owp \
+    --case-reference "INV-2026-0042" \
+    --custodian "Acme Corp Internal Audit" \
+    --include-public-keys \
+    --include-summary
+```
+
+The output is a ZIP archive (no custom container format — D53
+anti-pattern explicitly rejects bespoke containers) containing:
+
+- `manifest.json` — case reference, custodian, generation
+  timestamp, included files with SHA-256, optional custodian
+  signature block.
+- `evidence_summary.pdf` — combined six-section summary across
+  all included `.owp` files (one summary section per proof).
+- `evidence_summary.html` — same content, browser-renderable.
+- `chain_of_custody.txt` — human-readable chain-of-custody log
+  (case reference, custodian, generation timestamp, files
+  included with hashes, signing key fingerprint if signed).
+- `proofs/` — original `.owp` files unchanged (D53 anti-pattern:
+  "Don't bundle the source `.owp` file inside an opaque format").
+- `public_keys/` — relevant producer public keys in PEM form
+  when `--include-public-keys` is set.
+- `verify_instructions.md` — concise prose for an independent
+  party to verify the package using `onde-verify` and
+  `verify.aryamind.ma`.
+
+**Rationale.** ZIP is the universal interchange format for
+archival evidence packages (it's what every legal-discovery and
+case-management system already reads). A custom container format
+would make the package opaque to the very people we want to
+evaluate it. The manifest carries structured chain-of-custody
+metadata; everything else is a regular file the recipient can
+extract with `unzip`.
+
+### D53.6 — Custodian signing leverages D52 PKCS#11 (optional)
+
+**Decision.** When `--sign-with <key-spec>` is supplied,
+`onde evidence-package` signs `manifest.json` with the
+custodian's key and writes the signature into the manifest's
+`custodian_signature` block. Two key sources are supported:
+
+- A PEM-encoded software key path (`--sign-with /path/to/key.pem`).
+- A PKCS#11-backed key (`--sign-with pkcs11://slot/<slot-id>/<alias>`)
+  using the same `Pkcs11EventSigner` factory wired in D52
+  (prompt 09.16). The HSM path activates only when PKCS#11 is
+  configured in the environment; otherwise the CLI rejects the
+  scheme with a clear error.
+
+Custodian signing is **optional**. Customers without HSM access
+(or without a custodian-signing workflow at all) get a valid
+package with `custodian_signature` absent from the manifest.
+
+**Rationale.** Custodian signing is a real customer ask
+(forensic accounting firms attach the firm's signature to every
+package they ship out) but it is not load-bearing for the
+verification chain itself — the per-event signatures inside each
+`.owp` carry that load. Making it optional keeps the package
+useful for customers who don't sign at the package level, while
+the PKCS#11 wiring (when present) reuses the D52 plumbing
+without duplicating HSM glue.
+
+### D53.7 — License boundary placement
+
+**Decision.** The **single-file evidence summary generation** —
+the `EvidenceSummary` record, `EvidenceSummaryRenderer` (HTML),
+`EvidenceSummaryPdfRenderer` (PDF), and the
+`onde-verify --summary` CLI flag — is **Apache 2.0** and ships
+in the `onde-verify` repository. The browser-side presentation
+in `onde-verify-wasm/web/` is also Apache 2.0.
+
+The **multi-file evidence-package bundling** —
+`onde evidence-package` with chain-of-custody metadata,
+custodian signing, and the manifest format — is **proprietary**
+and ships in `onde-cli`.
+
+**Rationale.** The single-file evidence summary is the
+verification output anyone with a `.owp` should be able to
+produce. Open-sourcing it removes the "you need our commercial
+tooling to render proofs as evidence" objection that would kill
+the Tier 3 trust commitment. The multi-file bundling with
+manifest metadata, custodian signing workflows, and chain-of-
+custody log generation is operational work that benefits
+commercial customers (forensic accounting firms, internal audit
+teams, claim investigators) and is appropriately proprietary.
+The license boundary tracks the Apache-2.0/proprietary split
+across the rest of the system: open primitives, proprietary
+operational utilities.
+
+### D53.8 — PDF rendering: OpenHTMLToPDF over Flying Saucer
+
+**Decision.** PDF rendering uses
+`com.openhtmltopdf:openhtmltopdf-pdfbox` (and
+`openhtmltopdf-svg-support` if needed). Flying Saucer was
+considered but rejected because OpenHTMLToPDF is its actively-
+maintained successor with better CSS3 support, native PDFBox
+integration (which `onde-verify` would need anyway for any PDF
+manipulation), and pure-Java footprint with no native deps —
+critical for the WASM-portability discipline of the verifier
+library.
+
+The PDF renderer takes the same HTML the browser would render
+(generated by `EvidenceSummaryRenderer`) and feeds it through
+`PdfRendererBuilder.run()`. Two outputs from one HTML source
+keeps the formats byte-identical in content.
+
+**Rationale.** Pure-Java with no native dependencies is the
+hard constraint — `onde-verify` is sized for embedding in any
+JVM (auditors' tooling, Spring apps, native-image candidates)
+and a JNI-bound native renderer would forfeit that. Both
+OpenHTMLToPDF and Flying Saucer satisfy this; OpenHTMLToPDF is
+chosen for active maintenance.
+
+### D53.9 — Test strategy
+
+**Decision.** Three test layers:
+
+- **Unit tests** for `EvidenceSummary` construction and helpers
+  (hex grouping, hash formatting, custody summary derivation
+  from a `VerificationReport` + `OwpFile`).
+- **Golden-file tests** for the HTML renderer: compare rendered
+  HTML against a stable fixture in
+  `src/test/resources/evidence/golden/*.html`. Volatile fields
+  (`generatedAt` timestamp, the file's SHA-256 if the fixture is
+  regenerated) are stripped to placeholders before comparison so
+  the test is deterministic.
+- **PDF validity tests**: the PDF renderer must produce bytes
+  that begin with the `%PDF-1.` header, end with `%%EOF`, and
+  parse cleanly via PDFBox's `PDDocument.load()`. We do not
+  pixel-compare PDFs (font embedding makes that fragile); we
+  assert structural validity plus presence of expected text
+  strings (`"Cryptographic Evidence Summary"`, the producer
+  fingerprint prefix, the verdict word) inside the rendered
+  pages via PDFBox's `PDFTextStripper`.
+
+Browser tests for the verify-site upgrade are validated
+manually (Playwright in this sandbox would be over-investment).
+The test recipe is documented in
+`onde-verify-wasm/EXECUTION_NOTES.md`.
+
+**Rationale.** Golden-file HTML tests catch presentation-layer
+regressions cheaply; PDF structural-plus-text-content tests give
+high confidence without paying the price of pixel comparison or
+a full PDF/A validator. The browser path is small enough that
+hand-validation suffices for v0.1.0; if we later need automated
+browser conformance we can reuse the existing Playwright surface
+that the WASM cross-impl harness already provisions in CI.
