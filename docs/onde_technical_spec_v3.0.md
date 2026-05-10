@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Document version:** v3.1.0  
+**Document version:** v3.1.1  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3 and the
@@ -1277,6 +1277,19 @@ deterministic-output guarantee: the binary chain PASS/FAIL is unchanged, and the
 result is an additional per-event signal in the same report shape used for per-event
 signature verification.
 
+**Evidence-summary output channel (D53.1, v3.1.1).** The structured `VerificationReport`
+remains the developer-facing output. v3.1.1 (D53, prompt 09.17) adds a parallel
+**evidence-summary** projection of the same verification data, intended for non-developer
+audiences (forensic accountants, attorneys, auditors, claim investigators). The summary
+carries the full D53.2 content surface (header with file SHA-256 + verdict, chain of
+custody with producer fingerprint + HLC range, per-axis cryptographic checks, event
+manifest, trust-model statement, verifier metadata footer) and renders to either HTML
+(`io.onde.verify.evidence.EvidenceSummaryRenderer`) or PDF
+(`EvidenceSummaryPdfRenderer`, OpenHTMLToPDF backend, pure-Java per D53.8). The
+`onde-verify` CLI exposes this via `--summary html|pdf|both`; the `verify.aryamind.ma`
+browser verifier renders the same HTML inline post-verification (D53.4). See §7.9 for
+the layered presentation architecture.
+
 ### §7.5 Witness Analysis interpretation
 
 Several optional analysis extensions enrich a `.owp` with derived insights — corroboration
@@ -1447,6 +1460,85 @@ codes 0 / 1 / 2 (input error).
 See `SPEC_DECISIONS.md` D51.1 through D51.5 for the architectural framing and the
 explicitly-out-of-scope items (cryptographic non-membership, cross-file enumeration, regex
 predicates).
+
+### §7.9 Evidence summary presentation (D53, v3.1.1)
+
+**Numbering note.** §7.6, §7.7, §7.8 were already taken by Python reference verifier,
+cross-implementation conformance harness, and non-existence proofs respectively. The
+evidence-summary section is added at §7.9 to avoid renumbering existing cross-references.
+A future major-version edit may renumber §7 monotonically.
+
+The verification-result format described in §7.4 (`VerificationReport`) is the canonical
+developer-facing output of the verifier. v3.1.1 (D53, prompt 09.17) adds a parallel
+**evidence-summary** projection for non-developer audiences — forensic accountants,
+attorneys, claim investigators, internal-audit teams — for whom raw cryptographic
+verdicts and field-attribution strings are insufficient artefacts. This is the layered
+presentation architecture introduced in D53.1: the same verification data, two output
+shapes; the developer surface stays unchanged.
+
+**Content surface (D53.2).** Six sections, ordered for a forensic-grade chain-of-custody
+narrative:
+
+1. **Header** — file analyzed (filename + SHA-256 of file bytes), generation timestamp
+   (ISO-8601 UTC), verifier identity, prominent verdict banner (VERIFIED / FAILED with
+   detail line).
+2. **Chain of custody** — producer key fingerprint (full hex + 8-char short prefix),
+   producer identifier, log identifier, events covered, HLC range with UTC bounds.
+3. **Cryptographic verification** — per-axis PASS / FAIL / SKIP table; on FAIL, the
+   first-failure attribution surface (check name + attribution unit) is rendered in a
+   bordered box.
+4. **Event manifest** — one row per anchor: index, anchor SHA-256 (grouped 4-byte
+   notation), inclusion-path summary ("genesis anchor" / "full-audit (no inclusion proof
+   required)" / "<N>-byte inclusion path").
+5. **Verification trust model** — a fixed-text statement explaining that the summary is
+   reproducible by anyone with the source `.owp` file via the open `onde-verify` CLI or
+   the browser verifier. Includes both repository and verifier-site URLs.
+6. **Verifier metadata footer** — verifier version, cryptographic suite identifier
+   (ECDSA-P256-SHA256), `OWP_SPEC` patch version, this technical-spec patch version.
+
+**Visual discipline (D53.3).** The summary is evidence-grade, not product-UI. Serif body
+typography (Georgia / Times New Roman), conservative palette (status-only colour;
+verdict banners use only border + text colour, no fill), 4-byte-grouped hex
+notation for hashes (`0123abcd 4567ef89 ...`), tabular data in real `<table>` elements,
+no decorative gradients / shadows / rounded corners, page-breaks at section boundaries
+for predictable PDF pagination. The summary intentionally LOOKS like a forensic document
+because that's what it is — buyers will evaluate `.owp` artefacts based on the
+presentation layer's tone.
+
+**Renderers.** `EvidenceSummaryRenderer` produces XHTML with inline CSS — no external
+assets, no JavaScript, no internet dependency. `EvidenceSummaryPdfRenderer` (D53.8) feeds
+the same XHTML through `com.openhtmltopdf:openhtmltopdf-pdfbox` so the two outputs are
+content-identical — one source of truth for both formats.
+
+**Surfaces.**
+
+- **CLI** — `onde-verify --summary html|pdf|both --summary-out <path>` opt-in; default
+  behaviour (`--summary=none`) is byte-for-byte unchanged from pre-09.17 callers. The
+  summary is emitted alongside, not in place of, the existing text/JSON output.
+- **Browser** — `verify.aryamind.ma` (D53.4) renders the same HTML inline post-
+  verification, with a "Download PDF" button wired to `window.print()` (the `@media
+  print` stylesheet hides the drop-zone and action bar so only the evidence panel
+  reaches the PDF). A "Copy Summary URL" button is rendered disabled in v0.1.0 with a
+  tooltip explaining the v0.2.0 deferral (server-side permalink store is operational
+  scope outside the static-site verifier).
+- **Multi-file bundling** — `onde evidence-package` (D53.5, proprietary `onde-cli`)
+  produces a flat ZIP archive with `manifest.json`, `chain_of_custody.txt`,
+  `evidence_summary.{html,pdf}` (combined across all bundled proofs),
+  `verify_instructions.md`, original `proofs/<basename>.owp` files unchanged, optional
+  `public_keys/<fingerprint>.pem` extracted producer keys, and an optional
+  `manifest.sig` ECDSA-P256 signature of the manifest (D53.6 — software key via
+  `--custodian-signing-key`, or hardware key via `--pkcs11-*` wired through D52's
+  `Pkcs11EventSigner`). The ZIP layout is deliberately not a custom container so any
+  operator can extract `proofs/*.owp` and re-verify with the open verifier.
+
+**License boundary (D53.7).** The single-file evidence summary (`EvidenceSummary` record
++ HTML/PDF renderers + the `--summary` CLI flag + the browser site upgrade) lives in the
+**open** layer (Apache 2.0) because anyone should be able to produce that output from a
+`.owp` file. Multi-file bundling with chain-of-custody metadata, custodian signing, and
+HSM-backed signing keys lives in the **proprietary** `onde-cli` because it is operational
+work that benefits commercial customers (forensic accounting firms, internal audit teams).
+
+Status: shipped in v3.1.1 (D53, prompt 09.17, 2026-05-09).
 
 ---
 
@@ -2094,6 +2186,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D50 | External time anchoring: `external.time-anchor` lifecycle event with RFC 3161 token + chain-head digest + TSA identity + HLC (D50.1), TSA configuration surface with default DigiCert + FreeTSA + customer-TSA endpoints (D50.2), opt-in cadence-driven scheduler with non-blocking TSA-failure handling (D50.3), event-level verification with attribution `external_time_anchor_invalid` and HLC-vs-genTime consistency check (D50.4), bundled-roots + custom + JVM-fallback trust model with revocation deferred to v0.2.0 (D50.5), `onde anchor` CLI commands trigger / status / verify (D50.6). Closes 09.14. Cross-impl conformance vectors gated to Java + Python; WASM v0.1 does not ship RFC 3161 verification (`cross_impl_skip = ["wasm"]`). | §3.7, §3.8, §7.4 |
 | D51 | Enumeration-based proofs of non-existence: model = walk supplied events, filter to HLC range, confirm none match (D51.1, cryptographic non-membership deferred to v0.2.0); five-primitive predicate language `SchemaHashMatches` / `IntendedAfterContains` / `SignedBy` / `PayloadContainsPattern` + `And` / `Or` composition, no NOT, no external resolution (D51.2 — `EventTypeMatches` and `SchemaHashMatches` collapse to one primitive at the implementation level since the on-event field is a 32-byte hash, not a string); `NonExistenceProver.prove(Path, Iterable<OndeEvent>, long, long, NonExistencePredicate)` API (D51.3 — events parameter added vs the prompt's draft signature because the `.owp` does not carry per-event payloads); range-coverage check throws `IllegalArgumentException` rather than returning false-positive PASS on out-of-range queries (D51.4); `onde non-existence verify` CLI with tiny `key=<hex>` AND/OR DSL (D51.5). Closes 09.15. Implemented in `io.onde.verify.nonexistence` (Apache 2.0) + `io.onde.cli.nonexistence` (proprietary). | §7.8 |
 | D52 | Hardware-backed key management via PKCS#11: opt-in `Pkcs11EventSigner` in `onde-sdk-java-core` whose signature bytes are byte-identical to the software signer (D52.1, verifiers unchanged → D-CC unaffected); shared YAML configuration shape across Witness / Store / Spring starter with PIN sourced from env var, never inline (D52.2); on-HSM key generation via JCA `KeyPairGenerator.getInstance("EC", provider)` so the private scalar is created inside the token (D52.3); validated targets AWS CloudHSM + Google Cloud HSM + Azure Dedicated HSM + SoftHSM2, on-prem HSMs architecturally supported but unvalidated (D52.4); public `EventSigner` API unchanged so customer application code is identical regardless of where the key lives (D52.5); SoftHSM2-gated tests via `@EnabledIfSoftHsmAvailable` keep the build green when SoftHSM2 isn't installed (D52.6). Closes 09.16. Cross-impl conformance unchanged because the wire signature is unchanged. | §3.6, §6.1, §6.5 |
+| D53 | Evidence summary presentation layer over `.owp` verification: `EvidenceSummary` record as a parallel projection of `VerificationReport` for non-developer audiences (D53.1); six-section content surface — header / chain of custody / cryptographic checks / event manifest / trust model / verifier footer (D53.2); evidence-grade visual discipline — serif body, status-only colour, grouped-hex hashes, no decorative gradients / shadows (D53.3); browser verifier `verify.aryamind.ma` upgrade to render the same HTML inline post-verification with `window.print()` Download-PDF button (D53.4); `onde evidence-package` CLI for multi-file ZIP bundling with chain-of-custody metadata (D53.5); custodian signing leverages D52's `Pkcs11EventSigner` when `--pkcs11-*` flags are set, software key path otherwise (D53.6); license boundary — single-file summary in open layer (Apache 2.0), multi-file bundling + custodian signing in proprietary `onde-cli` (D53.7); PDF rendering via `com.openhtmltopdf:openhtmltopdf-pdfbox` (D53.8 — pure Java, no native deps); golden-file HTML tests with volatile-field stripping plus PDF structural-validity tests via PDFBox (D53.9). Closes 09.17. Implemented in `io.onde.verify.evidence` (Apache 2.0) + `io.onde.cli.evidence` (proprietary) + `verify.aryamind.ma` (web). | §7.4, §7.9 |
 | D48 | Post-09.06.5 implementation decisions consolidation: cross-reference entry collecting D44 (aggregation runtime), D45 (query index), D46 (mTLS), D47 (annotation runtime), D49 (multi-party signing), D50 (external time anchoring), D51 (proof of non-existence), D52 (PKCS#11 hardware keys) as the v0.1.0 commercial layer architecture. Each decision was implemented via a corresponding 09.x prompt with cross-impl harness validation where wire format was affected. Closes 09.12 v2. Numerically lower than D49–D52 because the consolidation slot was reserved at the five-review synthesis time but execution-time ordering shipped D49–D52 individually first. | This appendix; §13 cleanup; STRATEGY_DECISIONS S1, S5, S20, S21, S22 (via §11). |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
@@ -2419,6 +2512,35 @@ removed in favour of the consolidated narrative above; per-prompt evidence
 remains accessible via `docs/SPEC_DECISIONS.md` (D43–D52, D-CC, D48), the
 per-repo git history, and the `onde-verify-python/findings.md` closure log.
 
+**v3.1.0 → v3.1.1 (2026-05-09) — evidence summary presentation layer (prompt 09.17, D53)**
+
+Adds a presentation layer over the existing `.owp` verification: a parallel
+`EvidenceSummary` projection of `VerificationReport` for non-developer audiences
+(forensic accountants, attorneys, auditors), with HTML and PDF renderers, a
+`onde-verify --summary html|pdf|both` opt-in CLI flag, an upgraded
+`verify.aryamind.ma` browser surface that renders the same HTML inline post-
+verification with a `window.print()` Download-PDF button, and a proprietary
+`onde evidence-package` CLI for multi-file ZIP bundling with chain-of-custody
+metadata and optional custodian signing (software key or PKCS#11 via D52's
+`Pkcs11EventSigner`).
+
+**Open / proprietary boundary (D53.7).** Single-file evidence summary is open
+(Apache 2.0) — anyone should be able to produce that output from a `.owp` file.
+Multi-file bundling with metadata and custodian signing is proprietary
+(`onde-cli`) because it is operational work that benefits commercial customers.
+
+**No wire format change.** The `.owp` format and the verification semantics are
+unchanged — this is presentation-layer-only work. OWP_SPECIFICATION.md is bumped
+v1.1.1 → v1.1.2 only to reference the evidence summary as a legitimate verifier
+output mode (§7); the verification procedure bytes are unchanged so the
+cross-implementation harness (D-CC) continues to pass without modification.
+
+**Validation evidence.** onde-verify 145/145 tests (4 new CLI tests + 7 new
+evidence-package tests); onde-cli 84/84 (4 new evidence-package tests);
+onde-verify-wasm 11/11 Rust unit tests + 33/33 web static-asset smoke checks.
+Spotless and checkstyle clean across all repos.
+
+**Tag.** Not cut in 09.17. Tagging policy unchanged from 09.12 v2.
 
 ---
 
