@@ -4461,3 +4461,125 @@ The cross-impl harness does not exercise the trust roots for the
 documented F + G fixtures (placeholder TSA tokens; no real cert
 chain to validate), so deferring D-WASM-4 keeps the harness in
 full agreement.
+
+## D55 — onde-cli delivery channel (prompt 09.07.4, added 2026-05-09)
+
+D55 closes M2 from the spec-audit findings. M2 was previously marked
+DEFERRED ("sales-motion decision; not architectural"); this decision
+locks in three explicit distribution channels for the proprietary
+`onde-cli` jar so operators reading the spec see a clear answer
+without depending on sales conversations. Documentation-only; no
+behavioural-spec change, no version bump (spec stays at v3.1.2).
+
+### D55.1 — Three distribution channels
+
+**Decision.** The proprietary `onde-cli` jar reaches operators
+through THREE distribution channels, each appropriate for different
+deployment contexts:
+
+**Channel 1 — Embedded in Witness/Store container images.**
+The Witness container image (`io.onde:witness-server`) and the
+Store container image (`io.onde:store-server`) include the
+`onde-cli` jar at a known path (`/opt/onde/bin/onde-cli.jar`).
+Operators with shell access to the running container invoke the
+CLI via `kubectl exec` or `docker exec`:
+
+```bash
+kubectl exec onde-witness-pod-abc -- \
+    java -jar /opt/onde/bin/onde-cli.jar verify ...
+```
+
+This is the path of least friction for customers already using
+Witness or Store. No separate installation.
+
+**Channel 2 — Standalone signed jar in the customer delivery
+package.** When customers receive their private delivery package
+(per 07.02 Witness or 08.01 Store delivery), the package includes
+`onde-cli-{version}.jar` plus its detached PGP signature
+(`onde-cli-{version}.jar.asc`) in a `cli/` subdirectory of the
+package archive. Operators install this jar wherever convenient
+(typically `/usr/local/lib/onde/`) and create a wrapper script
+`/usr/local/bin/onde` invoking it:
+
+```bash
+#!/usr/bin/env bash
+exec java -jar /usr/local/lib/onde/onde-cli.jar "$@"
+```
+
+Suitable for operators who want CLI access from arbitrary machines
+(jump hosts, bastion hosts, audit workstations) without needing
+container access.
+
+**Channel 3 — Customer-internal Maven repository (advanced).**
+Customers running their own Maven repository (Nexus, Artifactory,
+GitHub Packages with authentication) can configure their delivery
+pipeline to publish `onde-cli` to that repository using the
+artifacts shipped in the delivery package. Operators then install
+via standard Maven mechanisms. Aryamind doesn't manage this; it's
+customer infrastructure.
+
+**Rationale.** Channels 1 and 2 are the canonical v0.1.0 delivery
+paths and cover every customer profile that has surfaced in pilot
+conversations: cluster operators (Channel 1), audit workstations,
+multi-region operators, and air-gapped environments (Channel 2).
+Channel 3 is documented for completeness because some prospective
+customers run mature internal Maven infrastructure and prefer to
+treat `onde-cli` as just another internal dependency; documenting
+it explicitly avoids a sales-time surprise. The "no Maven Central
+for proprietary artefacts" rule (§10.3) is unchanged — Channel 3
+is the customer's own private Maven, never `repo.maven.apache.org`.
+
+### D55.2 — Channel selection guidance
+
+**Decision.** Recommendation matrix shipped to customers in
+documentation:
+
+| Customer profile                           | Recommended channel       |
+|--------------------------------------------|---------------------------|
+| Single-cluster Witness deployment          | Channel 1 (embedded)      |
+| Multi-cluster or multi-region              | Channel 2 (standalone jar)|
+| Air-gapped / no container shell access     | Channel 2 (standalone jar)|
+| Established internal Maven infrastructure  | Channel 3 (private Maven) |
+| Audit workstation use                      | Channel 2 (standalone jar)|
+| Forensic investigation laptops             | Channel 2 (standalone jar)|
+
+**Rationale.** Channel 1 is friction-minimising for the common
+case (operators already shell into the cluster) but breaks down
+when shell access is intentionally restricted (compliance, air
+gap) or when the CLI must run away from the cluster (audit
+workstation, forensic laptop). Channel 2 covers those gaps. The
+matrix is guidance, not a constraint; customers may pick any
+combination.
+
+### D55.3 — Verification of delivered binaries
+
+**Decision.** Customers receiving the standalone jar (Channel 2)
+verify it matches the signed artefact via:
+
+```bash
+gpg --verify onde-cli-0.1.0.jar.asc onde-cli-0.1.0.jar
+```
+
+The signing key fingerprint is the Aryamind release key documented
+in `onde-protocol/docs/release-gpg-key.md` and §10.4 of the
+technical spec. The delivery package additionally includes a
+`SIGNING_KEY.txt` at its root that records the same fingerprint
+plus a link to the public key on Aryamind's website, so operators
+do not need to leave the package directory to verify.
+
+GPG verification of the standalone jar is **not optional**: the
+customer profile for `onde-cli` is anti-fraud evidence
+infrastructure, and customers running such infrastructure should
+themselves verify their tooling integrity. The `onde-cli`
+documentation (Installation section in the README) reflects this
+as a SHOULD-with-strong-guidance, and the delivery-package
+`cli/README.md` template hard-codes the verification step into the
+install recipe so operators do not skip it.
+
+**Rationale.** A proprietary anti-fraud CLI delivered out-of-band
+is exactly the artefact most worth verifying — customers who would
+not check a GPG signature on `onde-cli` would not check it on
+anything. Making the verification step a documented prerequisite
+(rather than an aside) raises the floor for the customer's own
+operational hygiene and matches the discipline already required
+for the open-layer artefacts (§10.4).
