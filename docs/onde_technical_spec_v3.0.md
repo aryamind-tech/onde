@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.8  
+**Version:** v3.0.9  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -107,6 +107,12 @@ prompt 09.08): `ReorderBuffer` interface + `CaffeineReorderBuffer` impl, `Dedupl
 interface with Store-backed and Embedded impls, `AggregationPartial` lifecycle event,
 `Ordering.CAUSAL` / `Ordering.AGGREGATION` consumer runtimes. Closes the v0.1.0 §13.9
 deferral.
+
+The v3.0.9 patch increment (2026-05-10) adds RFC 3161 external time anchoring (D50 / prompt
+09.14): the `external.time-anchor` lifecycle event type, `Rfc3161AnchorVerifier` in
+`onde-verify`, periodic anchor scheduler in Witness and Store, and the `onde anchor` CLI
+commands. Anchoring is **opt-in** via configuration; chains without anchoring remain
+byte-identical to v3.0.8.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -523,7 +529,7 @@ type is defined in `onde-protocol` as a proto schema with its own canonical sche
 | Schema       | Schema evolution       | `SchemaEventCodec` registers new schema bytes and binds a schema_hash.        |
 | Tag          | Named checkpoints      | `TagEventCodec` writes `tag.created` (semantic regulatory checkpoints).        |
 | Compromise   | Key compromise         | `KeyCompromiseEventCodec` writes `key.compromised` declarations.                |
-| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration. **SegmentRotation** marks each segment seal and is leaf 0 of the new segment (D43, Q-LE-3). |
+| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration. **SegmentRotation** marks each segment seal and is leaf 0 of the new segment (D43, Q-LE-3). **ExternalTimeAnchor** records an RFC 3161 trusted-timestamp token committing to a chain head (D50.1, v3.0.9). |
 | Compound     | Atomic multi-output    | `CompoundEventCodec` packs multiple sub-events under one chain-bound preimage. |
 
 The `schema_hash` for each lifecycle event type is computed once at producer startup as
@@ -564,6 +570,59 @@ inside `CompoundPayload` changes the payload bytes, which changes the chain hash
 breaks every subsequent chain link (Invariant I5). A naïve consumer that validates ONLY the
 in-payload `merkle_root` (without recomputing the chain hash via `ChainVerifier`) can miss
 a coordinated tampering of leaves + root. **`ChainVerifier` is the source of truth.**
+
+### §3.8 External time anchoring (D50, v3.0.9)
+
+The protocol supports an OPTIONAL externally-attested time-bound primitive: an
+`ExternalTimeAnchor` lifecycle event records an RFC 3161 trusted-timestamp token committing
+to a specific chain head. Anchoring is opt-in at the deployment layer (see §8.4 for the
+Witness configuration surface, §9.5 for the Store one); chains that don't enable it are
+byte-identical to v3.0.8.
+
+**Event shape (D50.1).** The `ExternalTimeAnchor` proto carries four fields:
+
+```protobuf
+message ExternalTimeAnchor {
+  bytes  anchored_chain_hash = 1;  // 32 bytes — SHA-256 chain head at anchor time
+  bytes  rfc3161_token       = 2;  // DER-encoded TimeStampToken (RFC 3161 §2.4.2)
+  string tsa_identity        = 3;  // human-readable TSA identifier (operator diagnostics)
+  int64  anchored_hlc        = 4;  // HLC at anchor time
+}
+```
+
+The schema_hash is the SHA-256 of the proto's `DescriptorProto` bytes (the same algorithm
+used for every other lifecycle type) and is exposed as
+`LifecycleSchemaHashes.EXTERNAL_TIME_ANCHOR`. Anchor events are ordinary chain leaves —
+hash-chained, signed by the producer (or by Witness for Witness-emitted anchors), and
+segment-rotation aware.
+
+**Cadence and emission (D50.3).** A configured Witness or Store node ticks at the cadence
+specified in `time_anchoring.cadence` (default `PT1H`, ISO 8601), sampling the producer's
+current chain head, requesting an RFC 3161 token from each of `time_anchoring.redundancy`
+TSAs, and appending one anchor event per token to the chain. TSA failures are
+logged-and-skipped; chain writes are NEVER blocked on TSA availability.
+
+**Verification (D50.4).** A verifier MUST, for each anchor event:
+
+1. Validate the RFC 3161 token's signature against a trusted TSA root (D50.5 trust model).
+2. Compare the token's `messageImprint` digest to `anchored_chain_hash` byte-for-byte.
+3. Confirm the token's `genTime` falls within `[hlc(parent), hlc(next)]` interpreted as
+   wall-clock (HLC physical part) under a configurable skew window (default ±5 minutes).
+
+A failed anchor produces an event-level FAIL with attribution
+`external_time_anchor_invalid` (per the §7.4 verification axis below). Per-event semantics
+mirror per-event signature failure (D49.5): the failing event is invalid; the rest of the
+chain is verified independently. One bad anchor never invalidates the chain itself.
+
+**Trust model (D50.5).** Verifiers consult, in order: bundled well-known TSA roots in
+`onde-verify` resources; operator-supplied custom roots loaded via configuration; JVM
+system trust store fallback (with a warning on the verification report). CRL/OCSP
+revocation checking is deferred to v0.2.0; verifiers MUST validate the cert's
+notBefore/notAfter against the token's genTime.
+
+**CLI surface (D50.6).** The `onde anchor` subcommand exposes operator-facing controls:
+`trigger` (on-demand anchor request), `status` (list recent anchors with verification
+status), and `verify` (validate anchor payload bytes against the configured trust roots).
 
 ---
 
@@ -1069,6 +1128,19 @@ content (§4.3 level 3).
 
 A verifier MAY return `PARTIAL` for axes it could not fully verify (e.g., content
 verification when the resolver couldn't reach S3); `FAILED` for any axis it disproved.
+
+**External time-anchor axis (D50.4, v3.0.9).** When the verified chain contains
+`ExternalTimeAnchor` lifecycle events, a verifier MUST surface a per-anchor verdict
+alongside the chain-level result. The Java reference implementation uses a per-event
+attribution string of the form `external_time_anchor_invalid` plus a structured
+`AnchorVerificationResult.AttributionCode` (e.g.
+`EXTERNAL_TIME_ANCHOR_HASH_MISMATCH`, `EXTERNAL_TIME_ANCHOR_CERT_EXPIRED`,
+`EXTERNAL_TIME_ANCHOR_HLC_INCONSISTENT`). A failed anchor invalidates only itself — the
+chain-level `integrity` / `authenticity` axes are computed independently and remain `VERIFIED`
+for chains whose only failure is a bad anchor. This preserves the OWP §7
+deterministic-output guarantee: the binary chain PASS/FAIL is unchanged, and the anchor
+result is an additional per-event signal in the same report shape used for per-event
+signature verification.
 
 ### §7.5 Witness Analysis interpretation
 
@@ -1735,6 +1807,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB; D47.3 amended in v3.0.6.1 / prompt 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method, closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
 | D-CC | Three-way verifier conformance (Java + Python + WASM) on shared 28-fixture corpus (D-CC1), corpus stays in onde-verify-python (D-CC2), WASM runs via Node.js target not browser (D-CC3), customer-facing byte-identical guarantee in onde-verify README (D-CC4). Closes 09.02.1 / closes the validation-gate cross-impl item before 09.07. | §7.7 |
 | D49 | Multi-party signing extension: REQUIRED_ALL + THRESHOLD event semantics (D49.1, D49.2), canonical preimage extension with multi_party_indicator + additional_signers + optional threshold_required (D49.3, NONE preserves D43.5 byte-identity), signature-list storage layer (D49.4), per-mode verification semantics with binary PASS/FAIL (D49.5), MultiPartyEventSigner + MultiPartySignedEvent.aggregate API in onde-sdk-java-core (D49.6), @OndeProducer.coSigners + thresholdSigners + thresholdRequired annotation surface with synchronous in-process aggregator (D49.7). Closes 09.13. Cross-impl conformance vectors at `onde-verify-python/tests/fixtures/multi-party-vectors.json` (Java + Python; WASM gated to v0.2). | §3.1, §3.3, §3.4, §6.1, §6.2 |
+| D50 | External time anchoring: `external.time-anchor` lifecycle event with RFC 3161 token + chain-head digest + TSA identity + HLC (D50.1), TSA configuration surface with default DigiCert + FreeTSA + customer-TSA endpoints (D50.2), opt-in cadence-driven scheduler with non-blocking TSA-failure handling (D50.3), event-level verification with attribution `external_time_anchor_invalid` and HLC-vs-genTime consistency check (D50.4), bundled-roots + custom + JVM-fallback trust model with revocation deferred to v0.2.0 (D50.5), `onde anchor` CLI commands trigger / status / verify (D50.6). Closes 09.14. Cross-impl conformance vectors gated to Java + Python; WASM v0.1 does not ship RFC 3161 verification (`cross_impl_skip = ["wasm"]`). | §3.7, §3.8, §7.4 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1870,6 +1943,63 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.8 → v3.0.9 (2026-05-10)**
+
+Patch increment shipping external time anchoring per D50.1..D50.6 (prompt 09.14).
+Adds an opt-in RFC 3161 trusted-timestamp anchoring layer on top of the chain.
+Chains without anchoring enabled are byte-identical to v3.0.8 — the
+`ExternalTimeAnchor` lifecycle event is added but never emitted unless the
+operator turns on `time_anchoring.enabled` in Witness/Store config.
+
+Substantive work spans six repositories:
+
+- **onde-protocol** (Apache 2.0) — new `ExternalTimeAnchor` proto message
+  (lifecycle event field 14), `ExternalTimeAnchorCodec` mirroring
+  `IndexEntryCodec` / `AggregationPartialCodec`, and new
+  `LifecycleSchemaHashes.EXTERNAL_TIME_ANCHOR` constant.
+- **onde-verify** (Apache 2.0) — new `io.onde.verify.anchor` package containing
+  `Rfc3161AnchorVerifier`, `AnchorVerificationResult` (sealed two-state result
+  with `AttributionCode` enum mirroring D49.5's per-event failure shape), and
+  `TsaTrustStore` (bundled-roots loader + custom-root API). Adds Bouncy Castle
+  `bcpkix-jdk18on` dependency for the `org.bouncycastle.tsp` and CMS APIs.
+- **onde-witness** (proprietary) — new `io.onde.witness.core.anchor` package
+  containing `TimeAnchoringConfig`, `TimeAnchorScheduler`
+  (`ScheduledExecutorService`-based with logged-and-skipped TSA failure
+  handling), `TsaClient` SPI + JDK-only `HttpTsaClient` impl that builds
+  RFC 3161 TimeStampReq bytes manually (no Bouncy Castle dep at the witness
+  level), and `ChainHeadProvider` + `AnchorEmitter` SPIs for runtime wiring.
+  `WitnessServerConfig` gains an optional `time_anchoring` YAML stanza.
+- **onde-store** (proprietary) — parallel `io.onde.store.anchor` package with
+  multi-producer-aware `StoreTimeAnchorScheduler`. Restart-resume preservation:
+  anchors are ordinary lifecycle leaves, scheduler holds no per-producer durable
+  state, post-restart ticks land on whatever chain head is current.
+- **onde-cli** (proprietary) — new `onde anchor` subcommand exposing `trigger`,
+  `status`, and `verify` per D50.6.
+- **onde-verify-python** — Python `Rfc3161AnchorVerifier` reference + cross-impl
+  conformance fixtures (Java + Python; WASM gated to v0.2 since v0.1 WASM does
+  not ship RFC 3161 verification).
+
+Spec changes:
+
+- **§3.7** — lifecycle event table extended with `ExternalTimeAnchor` row.
+- **§3.8** — new section "External time anchoring (D50, v3.0.9)" documenting
+  the event shape, cadence/emission rules, verification steps, trust model, and
+  CLI surface.
+- **§7.4** — verification result format extended with the per-anchor axis
+  (attribution `external_time_anchor_invalid` plus structured AttributionCode);
+  one bad anchor invalidates only itself, chain-level integrity unchanged.
+- **Appendix B** — D50 row added enumerating sub-decisions D50.1–D50.6.
+- **Appendix D** — this entry.
+
+`OWP_SPECIFICATION.md` patched 1.1.0 → 1.1.1 (patch increment per OWP §6.1) with
+a new §7 step covering anchor-event verification semantics. Wire format
+unchanged at the OWP layer; the new schema_hash slots into existing
+event-encoding rules without bumping the OWP minor version.
+
+Out of scope: blockchain anchoring (Bitcoin / Ethereum, deferred to v0.2.0),
+TSA certificate revocation checking (CRL/OCSP, deferred to v0.2.0), anchor
+batching across multiple chains (deferred optimisation).
 
 **v3.0.7 → v3.0.8 (2026-05-10)**
 
