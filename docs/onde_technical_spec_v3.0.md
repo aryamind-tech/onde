@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.10  
+**Version:** v3.0.11  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -122,6 +122,16 @@ verify` CLI command in `onde-cli`. The on-disk wire format is unchanged — the 
 operates on an `Iterable<OndeEvent>` the caller supplies alongside the `.owp` envelope.
 Documented honestly as enumeration-based; cryptographic non-membership (sparse Merkle,
 accumulators) is deferred to v0.2.0. See §7.8.
+
+The v3.0.11 patch increment (2026-05-10) adds opt-in PKCS#11 hardware-backed signing
+(D52 / prompt 09.16): the `io.onde.sdk.pkcs11.Pkcs11EventSigner` and
+`Pkcs11KeyGenerator` primitives in `onde-sdk-java-core`, identity-loader integration in
+the Witness and Store servers, the `onde key gen / info --pkcs11` CLI subcommands, and
+matching configuration shape across the Spring Boot starter, Witness, and Store. Software
+signing remains the v0.1.0 default; hardware-backed is a configuration switch. Signature
+bytes are byte-identical between the software and hardware paths so verifiers (Java,
+Python, Rust, WASM) need no D52-specific code — D-CC cross-impl conformance is
+unaffected. See §3.6, §6.5.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -528,6 +538,17 @@ Key rotation is captured as an in-chain lifecycle event (§3.7); the chain itsel
 rotation boundary so historical events remain verifiable with the previous key while new
 events use the rotated key.
 
+#### Hardware-backed key custody (D52, v3.0.11)
+
+The protocol does not constrain WHERE the producer's private key lives — software, TPM, HSM,
+cloud KMS — as long as the signing operation produces a valid DER-encoded ECDSA signature
+under the matching public key. v3.0.11 (D52, prompt 09.16) adds an OPTIONAL PKCS#11 backing
+to the reference signer so deployments with HSM custody requirements (payments, regulatory
+archives, multi-party custody) can keep the private scalar inside a tamper-resistant
+boundary at all times. The Java reference implementation exposes this via
+`io.onde.sdk.pkcs11.Pkcs11EventSigner` (§6.5); cross-implementation verifiers see no
+difference because the on-the-wire signature bytes are byte-identical to the software path.
+
 ### §3.7 Lifecycle events (schema migrations, key revocation, producer registration)
 
 The protocol defines first-class event types for the producer's operational concerns. Each
@@ -882,6 +903,14 @@ Status: shipped in v0.1.0. Originally categorised as proprietary (in `io.onde.st
 and moved to Apache 2.0 in prompt 07.06.2 (2026-05-08) to remove the licensing friction
 that blocked third-party language SDK development.
 
+#### Pkcs11EventSigner (D52, v3.0.11)
+
+For deployments that need the producer's private key to never leave a tamper-resistant
+boundary (HSM, cloud HSM, SoftHSM2 in development), the open SDK ships
+`io.onde.sdk.pkcs11.Pkcs11EventSigner` alongside the software signer. See §6.5 for the full
+surface; the key invariant: signature bytes are byte-identical to the software path so
+verifiers (Java, Python, Rust, WASM) need no D52-specific code.
+
 #### MultiPartyEventSigner (D49.6, v3.0.8)
 
 For events that need multiple signers (board approvals, dual-control workflows, M-of-N
@@ -1043,6 +1072,93 @@ and a signature, it returns `true` iff the signature is valid for the preimage u
 
 The same `SignatureVerifier` is used by the standalone `onde-verify` library (§7) and by
 Onde Store internally (per the post-D41 internal/public split).
+
+### §6.5 Hardware-backed signing — Pkcs11EventSigner (D52, v3.0.11)
+
+For deployments that require the producer's private scalar to never leave a tamper-resistant
+boundary, the SDK core ships `io.onde.sdk.pkcs11.Pkcs11EventSigner` alongside the software
+`EventSigner`. The public surface is intentionally narrow:
+
+```java
+public final class Pkcs11EventSigner {
+    public static Pkcs11EventSigner forSlot(
+        Path libraryPath, int slotId, char[] pin, String keyAlias);
+    public static Pkcs11EventSigner forConfig(Pkcs11Config config, char[] pin);
+
+    public byte[] sign(byte[] hashPreimage);
+    public PublicKey publicKey();
+    public PrivateKey privateKey();   // SunPKCS11 handle — material stays inside the HSM
+    public String keyAlias();
+    public static String algorithm(); // == EventSigner.algorithm() == "SHA256withECDSA"
+}
+
+public record Pkcs11Config(Path libraryPath, int slotId, String keyAlias, String tokenLabel) {}
+```
+
+The factory opens (or reuses, via a process-wide cache) a Java `SunPKCS11` JCA provider
+configured for the given `(libraryPath, slotId)` tuple, calls `KeyStore.load(null, pin)` on
+a `KeyStore` of type `"PKCS11"`, and resolves the private-key handle via
+`KeyStore.getKey(keyAlias, null)`. The PIN `char[]` is wiped after `KeyStore.load` returns;
+callers SHOULD also wipe their copy. `sign(byte[])` then routes through
+`Signature.getInstance("SHA256withECDSA", provider)` exactly as the software signer does, so
+the on-the-wire signature bytes are byte-identical (D52.1) and any verifier that holds the
+matching public key — Java, Python, Rust, WASM — verifies the signature with no
+D52-specific code.
+
+**Wire compatibility (D-CC + D52.1).** This is the load-bearing invariant: the verifier
+cannot tell whether a signature was minted by the software or hardware path. The
+cross-implementation harness (§7.7) is therefore unchanged for D52; conformance proofs
+generated by `Pkcs11EventSigner` pass against the Python verifier and the WASM verifier
+without modification.
+
+**Key generation (D52.3).** A companion `Pkcs11KeyGenerator.generate(...)` helper drives the
+HSM's on-board ECDSA P-256 key generation via JCA `KeyPairGenerator.getInstance("EC",
+provider)` so the private scalar is created inside the token and never crosses the JNI
+boundary. The returned JCA `PublicKey` feeds into `KeyFingerprint.fingerprint(...)` exactly
+as for software keys.
+
+**Configuration (D52.2).** Customers integrate hardware-backed signing through configuration,
+not through code. The Spring Boot starter, the Witness server, the Store server, and the
+operator CLI all accept the same shape:
+
+```yaml
+identity:
+  signing:
+    type: pkcs11        # or "software" (default)
+    pkcs11:
+      library: /usr/lib/libCryptoki2_64.so
+      slot: 0
+      pin_env: HSM_PIN  # env var holding the user PIN — never inline in YAML
+      key_alias: onde-producer-key
+```
+
+The PIN is sourced exclusively from an environment variable named in the YAML so secrets
+never live in config files. Operators wire the env var via Kubernetes Secrets, systemd
+`EnvironmentFile`, or Docker secrets per their orchestrator.
+
+**Cloud HSM compatibility (D52.4).** Validated targets at v0.1.0:
+
+- AWS CloudHSM (PKCS#11 library `libCloudHsmPkcs11.so`)
+- Google Cloud HSM (PKCS#11 library plugin)
+- Azure Dedicated HSM (PKCS#11 via vendor library)
+- SoftHSM2 (development / testing)
+
+On-premises HSMs (Thales / Entrust nShield, Utimaco, Yubico HSM, Marvell LiquidSecurity)
+work via vendor PKCS#11 libraries. They are architecturally supported but not validated in
+v0.1.0 testing.
+
+**API stability (D52.5).** The public `EventSigner` API (§6.1) is unchanged. Application
+code that calls `eventSigner.sign(preimage)` works identically whether the underlying signer
+is the software constructor or `Pkcs11EventSigner.forSlot(...)`. The only customer-facing
+surface for HSM-backing is YAML configuration and the `onde key gen --pkcs11` /
+`onde key info --pkcs11` CLI subcommands.
+
+**Out of scope at v0.1.0 (deferred to v0.2.0):** native macOS/iOS Secure Enclave backing,
+TPM 2.0 native backing (non-PKCS#11), YubiKey native (non-PKCS#11), and distributed /
+threshold HSM signing. PKCS#11 covers the largest-installed-base path; the deferred backings
+add per-platform native code that is out of scope for the launch wave.
+
+Status: shipped in v3.0.11 (D52, prompt 09.16, 2026-05-10).
 
 ---
 
@@ -1901,6 +2017,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D49 | Multi-party signing extension: REQUIRED_ALL + THRESHOLD event semantics (D49.1, D49.2), canonical preimage extension with multi_party_indicator + additional_signers + optional threshold_required (D49.3, NONE preserves D43.5 byte-identity), signature-list storage layer (D49.4), per-mode verification semantics with binary PASS/FAIL (D49.5), MultiPartyEventSigner + MultiPartySignedEvent.aggregate API in onde-sdk-java-core (D49.6), @OndeProducer.coSigners + thresholdSigners + thresholdRequired annotation surface with synchronous in-process aggregator (D49.7). Closes 09.13. Cross-impl conformance vectors at `onde-verify-python/tests/fixtures/multi-party-vectors.json` (Java + Python; WASM gated to v0.2). | §3.1, §3.3, §3.4, §6.1, §6.2 |
 | D50 | External time anchoring: `external.time-anchor` lifecycle event with RFC 3161 token + chain-head digest + TSA identity + HLC (D50.1), TSA configuration surface with default DigiCert + FreeTSA + customer-TSA endpoints (D50.2), opt-in cadence-driven scheduler with non-blocking TSA-failure handling (D50.3), event-level verification with attribution `external_time_anchor_invalid` and HLC-vs-genTime consistency check (D50.4), bundled-roots + custom + JVM-fallback trust model with revocation deferred to v0.2.0 (D50.5), `onde anchor` CLI commands trigger / status / verify (D50.6). Closes 09.14. Cross-impl conformance vectors gated to Java + Python; WASM v0.1 does not ship RFC 3161 verification (`cross_impl_skip = ["wasm"]`). | §3.7, §3.8, §7.4 |
 | D51 | Enumeration-based proofs of non-existence: model = walk supplied events, filter to HLC range, confirm none match (D51.1, cryptographic non-membership deferred to v0.2.0); five-primitive predicate language `SchemaHashMatches` / `IntendedAfterContains` / `SignedBy` / `PayloadContainsPattern` + `And` / `Or` composition, no NOT, no external resolution (D51.2 — `EventTypeMatches` and `SchemaHashMatches` collapse to one primitive at the implementation level since the on-event field is a 32-byte hash, not a string); `NonExistenceProver.prove(Path, Iterable<OndeEvent>, long, long, NonExistencePredicate)` API (D51.3 — events parameter added vs the prompt's draft signature because the `.owp` does not carry per-event payloads); range-coverage check throws `IllegalArgumentException` rather than returning false-positive PASS on out-of-range queries (D51.4); `onde non-existence verify` CLI with tiny `key=<hex>` AND/OR DSL (D51.5). Closes 09.15. Implemented in `io.onde.verify.nonexistence` (Apache 2.0) + `io.onde.cli.nonexistence` (proprietary). | §7.8 |
+| D52 | Hardware-backed key management via PKCS#11: opt-in `Pkcs11EventSigner` in `onde-sdk-java-core` whose signature bytes are byte-identical to the software signer (D52.1, verifiers unchanged → D-CC unaffected); shared YAML configuration shape across Witness / Store / Spring starter with PIN sourced from env var, never inline (D52.2); on-HSM key generation via JCA `KeyPairGenerator.getInstance("EC", provider)` so the private scalar is created inside the token (D52.3); validated targets AWS CloudHSM + Google Cloud HSM + Azure Dedicated HSM + SoftHSM2, on-prem HSMs architecturally supported but unvalidated (D52.4); public `EventSigner` API unchanged so customer application code is identical regardless of where the key lives (D52.5); SoftHSM2-gated tests via `@EnabledIfSoftHsmAvailable` keep the build green when SoftHSM2 isn't installed (D52.6). Closes 09.16. Cross-impl conformance unchanged because the wire signature is unchanged. | §3.6, §6.1, §6.5 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -2036,6 +2153,69 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.10 → v3.0.11 (2026-05-10)**
+
+Patch increment shipping opt-in PKCS#11 hardware-backed signing per D52.1..D52.6
+(prompt 09.16). On-disk wire format unchanged at every layer — the on-the-wire ECDSA
+signature bytes are byte-identical regardless of whether the signer is the software
+`EventSigner` or the new `Pkcs11EventSigner`, so verifiers need no D52-specific code and
+the cross-implementation harness (§7.7) is unchanged.
+
+Substantive work spans five repositories:
+
+- **onde-sdk-java-core** (Apache 2.0) — new `io.onde.sdk.pkcs11` package:
+  `Pkcs11EventSigner` (final class with `forSlot(library, slot, pin, alias)` and
+  `forConfig(config, pin)` static factories, plus `sign(byte[])` byte-compatible with
+  the software signer); `Pkcs11Config` value type; `Pkcs11KeyGenerator` for on-HSM
+  ECDSA P-256 key generation; `Pkcs11Exception` unchecked failure carrier.
+  SunPKCS11 providers cached per `(library, slot)` tuple; the PIN char[] is wiped
+  inside `forSlot` after `KeyStore.load`. Tests: `Pkcs11ConfigTest` +
+  `Pkcs11EventSignerWiringTest` (run unconditionally) and
+  `Pkcs11EventSignerSoftHsmTest` (gated on SoftHSM2 availability via a custom
+  `@EnabledIfSoftHsmAvailable` JUnit 5 condition).
+- **onde-witness** (proprietary) — `WitnessServerConfig.IdentityConfig` extended
+  with an optional `signing.type: pkcs11` stanza carrying `(library, slot, pin_env,
+  key_alias)`. `IdentityLoader` routes to a new `loadPkcs11(...)` helper when
+  `signing.type=pkcs11` is set; the helper resolves the PIN from the named env var
+  and wraps the resulting JCA `PrivateKey`/`PublicKey` in a `WitnessIdentity`.
+  Tests: 6 new YAML-parsing tests in `WitnessConfigLoaderTest`, 2 wiring tests in
+  `IdentityLoaderTest`, plus a SoftHSM-gated `IdentityLoaderPkcs11SoftHsmTest`.
+- **onde-store** (proprietary) — `NodeIdentity.loadFromPkcs11(library, slot,
+  pinSupplier, alias)` static factory that delegates to the SDK's
+  `Pkcs11EventSigner`. `OndeNodeMain` accepts four new flags: `--pkcs11-library`,
+  `--pkcs11-slot`, `--pkcs11-alias`, `--pkcs11-pin-env` (PIN never on the command
+  line). Tests: `NodeIdentityPkcs11Test` + `OndeNodeMainArgsTest` cover the wiring,
+  parser, and char-array zeroisation contract.
+- **onde-cli** (proprietary) — new top-level `onde key` command with `gen` and
+  `info` subcommands. `gen` drives `Pkcs11KeyGenerator.generate(...)`; `info` reads
+  the public key + fingerprint via `Pkcs11EventSigner.forSlot(...)`. Both source the
+  PIN from a named env var (default `ONDE_PKCS11_PIN`). Tests:
+  `KeyCommandTest` (unconditional) + `KeyCommandSoftHsmTest` (gated).
+- **onde-sdk-java-pro-spring-boot-starter** (proprietary) — the `pkcs11` branch in
+  `OndeAutoConfiguration.loadKeyMaterial(...)` previously threw with a "ships via
+  D52" placeholder; now wires `Pkcs11EventSigner.forSlot(...)` via the existing
+  `OndeProperties.SigningProperties.Pkcs11Properties` block. The PIN is sourced
+  from the env var named in `pin_env`.
+
+Spec changes:
+
+- **§3.6** — added "Hardware-backed key custody (D52, v3.0.11)" sub-section.
+- **§6.1** — added "Pkcs11EventSigner (D52, v3.0.11)" cross-reference.
+- **§6.5** — new section "Hardware-backed signing — Pkcs11EventSigner (D52,
+  v3.0.11)" documenting the API, configuration shape, validated cloud HSM targets,
+  and the API-stability invariant.
+- **Appendix B** — D52 row added enumerating sub-decisions D52.1–D52.6.
+- **Appendix D** — this entry.
+
+`OWP_SPECIFICATION.md` unchanged. The on-disk `.owp` envelope and the on-wire signature
+bytes are unchanged between v3.0.10 and v3.0.11; the only difference is where the
+signing private key lives.
+
+Out of scope for v0.1.0 (deferred to v0.2.0): native macOS / iOS Secure Enclave backing,
+TPM 2.0 native (non-PKCS#11) backing, YubiKey native (non-PKCS#11) backing, and
+distributed / threshold HSM signing. PKCS#11 covers the largest installed base; the
+deferred backings introduce per-platform native code that is out of scope for the launch.
 
 **v3.0.9 → v3.0.10 (2026-05-10)**
 
