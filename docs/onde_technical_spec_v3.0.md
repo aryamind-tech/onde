@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Version:** v3.0.7  
+**Version:** v3.0.8  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.  
@@ -201,10 +201,19 @@ Every Onde event is an instance of the `OndeEvent` record:
 | `payload`                  | bytes    | variable   | Application bytes (inline) or canonical `ContentRef` (§5).  |
 | `producer_signature`       | bytes    | variable   | DER-encoded ECDSA-P256 signature over the preimage (§3.4).  |
 | `intended_after`           | bytes[]  | N × 32     | Optional causal references to predecessor event hashes.     |
+| `multi_party_mode`         | enum     | 1          | Optional (D49.1, v3.0.8). 0=NONE, 1=REQUIRED_ALL, 2=THRESHOLD. Absent on the wire when NONE — D43.5 byte-identity preserved. |
+| `additional_signers`       | bytes[]  | N × 32     | Optional (D49.1, v3.0.8). Co-signer fingerprints. Empty when `multi_party_mode = NONE`. |
+| `signatures`               | bytes[]  | variable   | Optional (D49.4, v3.0.8). Parallel-indexed signature list for multi-party events. For single-party events this is `[producer_signature]` and the wire format remains the v3.0.7 single-signature layout. |
+| `threshold_required`       | uint32   | 4          | Optional (D49.2, v3.0.8). Required signature count when `multi_party_mode = THRESHOLD`. |
 
 The `hash` field is derived from the others; storage formats (chain on disk, gRPC wire,
 `.owp` payload) carry it explicitly so verifiers can both check the derivation and use it as
 a key.
+
+The four optional multi-party fields (introduced in v3.0.8 per D49) are absent from the wire
+form for single-party events (`multi_party_mode = NONE`) — D43.5 byte-identity preserved
+end-to-end. See §3.3 for the preimage extension and §3.4 for the per-mode verification
+semantics.
 
 ### §3.2 Cryptographic chain construction
 
@@ -275,6 +284,37 @@ is the byte length of the concatenated hashes (i.e., `N × 32`), NOT the count `
   should serialise using big-endian two's-complement to match Java semantics.
 - **No padding, no separators, no length-prefix-of-the-whole.** The preimage is exactly the
   concatenation above with no additional bytes.
+
+#### Multi-party preimage extension (D49.3, v3.0.8)
+
+For events that opt into multi-party signing (`multi_party_mode != NONE`), the preimage
+inserts a multi-party block immediately after `producer_key_fingerprint`:
+
+```
+preimage = parent_hash                                  (32 raw bytes)
+        ‖ hlc                                           (8 bytes)
+        ‖ schema_hash                                   (32 raw bytes)
+        ‖ producer_key_fingerprint                      (32 raw bytes — primary signer)
+        ‖ multi_party_indicator                         (1 byte: 0x01 = REQUIRED_ALL, 0x02 = THRESHOLD)
+        ‖ additional_signers_count                      (4 bytes, big-endian signed int32)
+        ‖ additional_signers[0..N-1]                    (N × 32 raw bytes)
+        ‖ if 0x02: threshold_required                   (4 bytes, big-endian signed int32)
+        ‖ intended_after_total_bytes                    (4 bytes)
+        ‖ intended_after[0..N-1]                        (N × 32 raw bytes)
+        ‖ payload_length                                (4 bytes)
+        ‖ payload                                       (payload_length raw bytes)
+```
+
+When `multi_party_mode = NONE` (the default for v3.0.7-style single-party events) the
+multi-party block is **omitted entirely** — not encoded as a single zero byte — and the
+preimage is byte-identical to the v3.0.7 §3.3 layout above. **D43.5 byte-identity preserved
+end-to-end:** every existing single-signed event's preimage, hash, and stored bytes are
+unchanged in v3.0.8.
+
+The full architectural rationale is in `SPEC_DECISIONS.md` D49.3. The Java reference is
+`io.onde.protocol.chain.HashComputer.preimageMultiParty`; the Python reference is
+`onde_verify.canonical.preimage.preimage_multi_party`. Cross-implementation conformance
+vectors (C, D, E) live at `onde-verify-python/tests/fixtures/multi-party-vectors.json`.
 
 #### Non-normative reference (Python)
 
@@ -404,6 +444,25 @@ producer's public key is sufficient to authenticate every event in a chain.
 The reference signer is `io.onde.sdk.EventSigner` in `onde-sdk-java-core` (§6.1). Producers
 in any language MUST produce DER-encoded ECDSA-P256 signatures byte-compatible with this
 reference; the conformance test is "the Java verifier accepts your signature."
+
+#### Multi-party verification semantics (D49.5, v3.0.8)
+
+For events with `multi_party_mode != NONE`, the verifier dispatches per the indicator byte:
+
+- `NONE` (0x00) — validate the single `producer_signature` against `producer_key_fingerprint`
+  (the existing v3.0.7 single-party behaviour).
+- `REQUIRED_ALL` (0x01) — validate ALL signatures in the `signatures` list. Index 0 against
+  `producer_key_fingerprint`, index `i+1` against `additional_signers[i]`. List length MUST
+  equal `1 + len(additional_signers)`.
+- `THRESHOLD` (0x02) — validate that at least `threshold_required` signatures are present,
+  each from a fingerprint in `{producer_key_fingerprint} ∪ additional_signers`, each valid
+  against its claimed fingerprint, and each signer appearing at most once in the signatures
+  list.
+
+Any signature failure → event invalid. **No partial-validity verdict** — the OWP §7
+deterministic PASS/FAIL contract is preserved at the multi-party layer too. The Java
+reference verifier is `io.onde.verify.chain.MultiPartySignatureVerifier`. See
+`SPEC_DECISIONS.md` D49.5 for the full rationale and attribution semantics.
 
 #### Worked round-trip
 
@@ -755,6 +814,47 @@ Status: shipped in v0.1.0. Originally categorised as proprietary (in `io.onde.st
 and moved to Apache 2.0 in prompt 07.06.2 (2026-05-08) to remove the licensing friction
 that blocked third-party language SDK development.
 
+#### MultiPartyEventSigner (D49.6, v3.0.8)
+
+For events that need multiple signers (board approvals, dual-control workflows, M-of-N
+threshold signing), the open SDK provides `io.onde.sdk.multiparty.MultiPartyEventSigner`
+and `io.onde.sdk.multiparty.MultiPartySignedEvent`:
+
+```java
+public interface MultiPartyEventSigner {
+    // Sign a preimage as one of N signers. The caller coordinates with other signers;
+    // this method only produces this signer's signature.
+    byte[] signAsSigner(byte[] preimage);
+
+    // The 32-byte SHA-256 fingerprint of this signer's public key.
+    byte[] signerFingerprint();
+}
+
+public final class MultiPartySignedEvent {
+    public enum Mode { REQUIRED_ALL, THRESHOLD }
+
+    // Aggregate signatures from multiple signers into the canonical, parallel-indexed
+    // signatures list, validating fingerprints match the declared signer set and
+    // signatures are present in the right cardinality.
+    public static MultiPartySignedEvent aggregate(
+        Mode mode,
+        byte[] primaryFingerprint,
+        java.util.List<byte[]> additionalSigners,
+        int thresholdRequired,                     // 0 for REQUIRED_ALL
+        java.util.Map<byte[], byte[]> signatureBySignerFingerprint
+    );
+
+    public java.util.List<byte[]> orderedSignatures();
+    public byte multiPartyIndicator();
+}
+```
+
+The single-party `EventSigner` API is unchanged — single-party callers see no API churn.
+Multi-party callers explicitly opt in via the new types because they need the aggregation
+semantics. Cryptographic verification (does the signature actually decrypt under the
+signer's public key?) is the verifier's job — see
+`io.onde.verify.chain.MultiPartySignatureVerifier` per §3.4 D49.5.
+
 ### §6.2 Event builders and the annotation runtime
 
 The `OndeEvent` record's compact constructor is in `onde-protocol`, but `onde-sdk-java-core`
@@ -779,6 +879,34 @@ token derivation. Concurrent producers race on the head CAS; the invoker retries
 times with `Thread.yield()` between attempts. Phase 8 of 09.11 ships a byte-identity test
 that proves the runtime is a thin wrapper over `HashComputer`, never a parallel
 implementation.
+
+**Multi-party `@OndeProducer` (D49.7, v3.0.8).** Methods that require multiple signers
+declare additional signer aliases via `coSigners` (REQUIRED_ALL) or `thresholdSigners`
++ `thresholdRequired` (THRESHOLD M-of-N):
+
+```java
+@OndeProducer(
+    log = "approvals",
+    coSigners = {"reviewer-key", "supervisor-key"}
+)
+public OndeEvent approve(...) { ... }
+
+@OndeProducer(
+    log = "governance",
+    thresholdSigners = {"member-1", "member-2", "member-3", "member-4", "member-5"},
+    thresholdRequired = 3
+)
+public OndeEvent boardDecision(...) { ... }
+```
+
+The runtime resolves each alias via a `MultiPartySignerRegistry` (typically wired as a
+Spring bean or registered explicitly with `OndeRuntime`) and routes the call through
+`io.onde.sdk.pro.multiparty.MultiPartyProducerInvoker` instead of the single-party
+`ProducerInvoker`. The aggregator is **synchronous and in-process** for v0.1.0 — every
+signature is collected inline before the call returns. Async / distributed signing
+workflows are out of scope (deferred). When a declared signer alias is not registered the
+runtime throws `MultiPartyTimeoutException` so misconfigurations fail fast at first
+invocation rather than silently dropping signatures.
 
 **`@OndeConsumer` (D47.2, prompt 09.11).** `ConsumerDispatcher` (extended from 09.08)
 routes events from the source log to the developer's method according to the declared
@@ -1606,6 +1734,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
 | D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB; D47.3 amended in v3.0.6.1 / prompt 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method, closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6) | §6.2 |
 | D-CC | Three-way verifier conformance (Java + Python + WASM) on shared 28-fixture corpus (D-CC1), corpus stays in onde-verify-python (D-CC2), WASM runs via Node.js target not browser (D-CC3), customer-facing byte-identical guarantee in onde-verify README (D-CC4). Closes 09.02.1 / closes the validation-gate cross-impl item before 09.07. | §7.7 |
+| D49 | Multi-party signing extension: REQUIRED_ALL + THRESHOLD event semantics (D49.1, D49.2), canonical preimage extension with multi_party_indicator + additional_signers + optional threshold_required (D49.3, NONE preserves D43.5 byte-identity), signature-list storage layer (D49.4), per-mode verification semantics with binary PASS/FAIL (D49.5), MultiPartyEventSigner + MultiPartySignedEvent.aggregate API in onde-sdk-java-core (D49.6), @OndeProducer.coSigners + thresholdSigners + thresholdRequired annotation surface with synchronous in-process aggregator (D49.7). Closes 09.13. Cross-impl conformance vectors at `onde-verify-python/tests/fixtures/multi-party-vectors.json` (Java + Python; WASM gated to v0.2). | §3.1, §3.3, §3.4, §6.1, §6.2 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -1741,6 +1870,76 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
+
+**v3.0.7 → v3.0.8 (2026-05-10)**
+
+Patch increment shipping the multi-party signing extension per D49.1..D49.7
+(prompt 09.13). Adds optional REQUIRED_ALL and THRESHOLD M-of-N signing modes to
+events while preserving D43.5 byte-identity for every existing single-party event
+(NONE mode = legacy v3.0.7 wire format byte-for-byte).
+
+Substantive work spans seven repositories:
+
+- **onde-protocol** (Apache 2.0) — `MultiPartyMode` enum, extended `OndeEvent` record
+  with optional multi-party fields (8-arg legacy constructor preserved),
+  `HashComputer.preimageMultiParty` + `computeHashMultiParty`,
+  `MultiPartyEventCodec` for the count-prefixed signature list, and a smart-dispatch
+  `OndeEventCodec.decodeAuto` for mixed-mode event streams (peeks at byte 104 to
+  distinguish single-party vs multi-party records).
+- **onde-verify** (Apache 2.0) — `ChainVerifier` dispatches on multi-party mode for
+  hash recomputation; new `MultiPartySignatureVerifier` implements D49.5 per-mode
+  verification semantics (binary PASS/FAIL, no partial-validity).
+- **onde-sdk-java-core** (Apache 2.0) — `MultiPartyEventSigner` interface +
+  `MultiPartySignedEvent.aggregate` static factory; `@OndeProducer` extended with
+  `coSigners` / `thresholdSigners` / `thresholdRequired` attributes (default empty,
+  back-compat with single-party callers).
+- **onde-sdk-java-pro** (proprietary) — `MultiPartySignerRegistry`,
+  `MultiPartyTimeoutException`, `MultiPartyProducerInvoker` (sibling of
+  `ProducerInvoker`); `AnnotatedMethod` + `ReflectiveAnnotationScanner` extended to
+  read the multi-party annotation attributes and route the call to the multi-party
+  invoker. Synchronous in-process aggregator for v0.1.0; async / distributed signing
+  deferred per D49.7.
+- **onde-store** (proprietary) — `ProducerContext.appendReplicatedEvent` dispatches
+  on multi-party mode for hash-on-receive verification + chain head persistence;
+  restart-resume of chains containing multi-party events works via `decodeAuto`
+  smart dispatch in the recovery path.
+- **onde-verify-python** — `preimage_multi_party` + `event_hash_multi_party`
+  reference implementation in `onde_verify/canonical/preimage.py`; three
+  cross-impl conformance vectors (C: REQUIRED_ALL 2-of-2; D: THRESHOLD 3-of-5;
+  E: tampered REQUIRED_ALL with co-signer fingerprint byte flipped) in
+  `tests/fixtures/multi-party-vectors.json`. The Java side reads back the same JSON
+  via `MultiPartyVectorsConformanceTest` in onde-protocol; conformance is byte-
+  identical for all 3 vectors. WASM gated to v0.2 (`cross_impl_skip = ["wasm"]`)
+  because the OWP file format is unchanged at the wire level (per OWP_SPEC v1.1.0
+  §3.5) and existing 28 OWP fixtures continue to verify byte-identical across all
+  three implementations.
+- **onde-verify** (continued) — OWP_SPECIFICATION patched 1.0.2 → 1.1.0 (minor
+  increment per §6.1) with new §3.5 "Multi-party event semantics" subsection and
+  §5.3 "Single-party vs multi-party scope" addendum. Wire format unchanged; D43.5
+  byte-identity preserved end-to-end.
+
+Spec changes:
+
+- **§3.1** — event structure table extended with the four optional multi-party
+  fields (multi_party_mode, additional_signers, signatures, threshold_required)
+  with explicit "absent on the wire when NONE — D43.5 byte-identity preserved"
+  note.
+- **§3.3** — new "Multi-party preimage extension (D49.3, v3.0.8)" subsection with
+  the canonical layout, the NONE-collapses-to-legacy invariant, and pointers to
+  the Java + Python references and the cross-impl vectors.
+- **§3.4** — new "Multi-party verification semantics (D49.5, v3.0.8)" subsection
+  with the per-mode dispatch table and the no-partial-validity rule.
+- **§6.1** — new "MultiPartyEventSigner (D49.6, v3.0.8)" subsection documenting
+  the open SDK API.
+- **§6.2** — new "Multi-party @OndeProducer (D49.7, v3.0.8)" subsection with the
+  coSigners + thresholdSigners + thresholdRequired examples and the synchronous-
+  in-process aggregator semantics.
+- **Appendix B** — D49 row added enumerating sub-decisions D49.1–D49.7.
+- **Appendix D** — this entry.
+
+Out of scope: async / distributed multi-party signing workflow, multi-party key
+generation ceremony, BLS aggregate signatures (different cryptographic scheme;
+deferred to v0.2.0), privacy-preserving threshold (deferred per gap 4).
 
 **v3.0.6.1 → v3.0.7 (2026-05-10)**
 
