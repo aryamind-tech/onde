@@ -3319,6 +3319,149 @@ flow which already returns anchor-verification results inside its
 report — operators who want only the anchor view get a focused
 command.
 
+### D50.7 — Default Store-side anchor wiring (prompt 09.07.1.2, 2026-05-10)
+
+**Decision.** `OndeNodeServer.start(...)` constructs the
+`StoreTimeAnchorScheduler` automatically and wires it through three
+production implementations of the existing 09.14 SPIs:
+
+- `DefaultStoreChainHeadProvider` — single-producer adapter over the
+  hosted `ProducerContext`. Returns a `null` head for
+  `EventHash.GENESIS` (anchoring an empty chain is meaningless and
+  the scheduler skips producers with no events).
+- `HttpStoreTsaClient` — JDK-only HTTP implementation that POSTs the
+  RFC 3161 `TimeStampReq` to the configured TSA endpoint and parses
+  the `TimeStampResp`. Mirrors `onde-witness-core`'s `HttpTsaClient`
+  byte-for-byte (no cross-module dep — `onde-store` does not depend
+  on `onde-witness`).
+- `DefaultStoreAnchorEmitter` — builds the `ExternalTimeAnchor`
+  payload via `ExternalTimeAnchorCodec.encode(...)` and appends it
+  via the new `ProducerContext.writeLifecycleEvent(payload,
+  schemaHash)` API so anchors land as ordinary chain leaves carrying
+  `LifecycleSchemaHashes.EXTERNAL_TIME_ANCHOR` — signed, hash-chained,
+  segment-rotation-aware.
+
+The new `ProducerContext.writeLifecycleEvent` is a thin public veneer
+over the existing package-private `doWrite(payload, intendedAfter,
+schemaHashOverride)` path used by the `writeRefEvent` (PM.01)
+by-reference codepath, so D50.7 introduces no new on-disk format.
+
+**Rationale.** F-17 surfaced the gap that 09.14's anchor SPIs were
+public but had no production implementation in the v0.1.0 default
+deployment — only stub emitters in tests. The codec, scheduler, and
+verifier were all production-grade; the missing piece was the
+in-process glue between them. Closing F-17 with three small adapters
+preserves the SPI shape (so customers integrating against the SPIs
+remain forward-compatible) and reuses the same chain-write path
+(`doWrite`) already exercised by every other event type.
+
+### D50.8 — Default-enabled bundled TSA list (prompt 09.07.1.2, 2026-05-10)
+
+**Decision.** `OndeNodeServerConfig.Builder` defaults `timeAnchoring`
+to `defaultBundledTimeAnchoring()` — anchoring **enabled** by
+default with FreeTSA primary + DigiCert fallback at 24h cadence,
+redundancy 1. Operators opt out by calling
+`.timeAnchoring(StoreTimeAnchoringConfig.disabled())`, or override
+the TSA list / cadence / redundancy by supplying their own
+`StoreTimeAnchoringConfig`.
+
+The 24h cadence is intentionally slower than the 1h `DEFAULT_CADENCE`
+on `StoreTimeAnchoringConfig` itself: bundled defaults are aimed at
+v0.1.0 customers running with no operator configuration, where the
+expected anchor volume should not generate enough TSA traffic to
+exhaust DigiCert's free-tier quota or stress FreeTSA's community
+infrastructure. Operators who want hourly anchors set
+`.timeAnchoring(...)` explicitly.
+
+**Rationale.** A default-disabled scheduler would leave new customers
+with NO time anchors on their chains — exactly the F-17 gap we just
+closed at the SPI level. Opt-in by default for chain-integrity
+features that are core to the v0.1.0 trust model is the same
+philosophy as the always-on disk-space guard (T3) and segment-rotation
+emitter (D43): customers who specifically want them off must say so.
+
+### D50.9 — Test mock TSA fixture (prompt 09.07.1.2, 2026-05-10)
+
+**Decision.** Anchor integration tests in `onde-store/store-server`
+exercise the full HTTP → DER → emitter → chain path through an
+in-process `MockTsaServer` — a JDK `com.sun.net.httpserver.HttpServer`
+wrapping the same Bouncy Castle `TimeStampTokenGenerator` recipe used
+by `onde-verify`'s `TestTsa` test fixture. No test reaches DigiCert,
+FreeTSA, or any other real TSA endpoint.
+
+**Rationale.** Hard rule from the 09.07.1.2 prompt: production tests
+must NEVER hit real external services. A mock TSA running on
+127.0.0.1 lets the integration test exercise the production
+`HttpStoreTsaClient` (real `HttpURLConnection.connect()`, real DER
+parse) without sacrificing coverage or relying on external service
+liveness for green CI.
+
+### D50.10 — Operator-facing startup notice (prompt 09.07.1.2, 2026-05-10)
+
+**Decision.** When the bundled defaults wire-up is active (D50.8 —
+i.e. operator did not call `.timeAnchoring(...)` to override),
+`OndeNodeServer.start(...)` prints a one-line stderr notice naming
+the TSAs it will anchor against and the cadence. Operators who
+configure their own TSA list (or who explicitly disable anchoring)
+get NO notice — they already know what they wired.
+
+**Rationale.** Outbound network traffic to FreeTSA / DigiCert from a
+new Store node will surprise security-conscious operators if the
+notice is absent. Surfacing the anchor cadence + endpoints up front
+turns the surprise into an informed choice (the notice text spells
+out how to disable). Mirrors the existing `[mtls]` plaintext-mode
+notice on `tlsEnabled=false`.
+
+### D50.11 — Bundled TSA roots in the verifier (prompt 09.07.1.2, 2026-05-10)
+
+**Decision.** `onde-verify`'s `TsaTrustStore.defaultBundledRoots()`
+already ships the DigiCert / Sectigo / GlobalSign / FreeTSA roots
+required to verify tokens from the bundled defaults (D50.8). Per
+D-WASM-3 / F-15-PARTIAL the WASM verifier is reframed as a demo only;
+the Java verifier (and by transitivity the Python verifier through
+the cross-impl conformance vectors) is the production verification
+surface for D50.7-shipped anchors.
+
+**Rationale.** Closing F-17 at the production wiring level only buys
+something if the resulting on-chain anchors verify out of the box
+against the same default verifier configuration. The bundled roots
+were already present from 09.14; D50.11 simply records that they are
+the matching set for D50.8's bundled TSA list — a deliberate pairing,
+not a coincidence. Operators who wire a customer-provided TSA also
+configure `verify.tsa_trust_roots` per D50.5; that path is unchanged.
+
+### D50.12 — Phase 9 broader-codec re-audit (prompt 09.07.1.2, 2026-05-10)
+
+**Decision.** Per the methodology lesson logged with F-16 / F-17
+(audit must walk EVERY lifecycle codec in `onde-protocol` for
+production callers, not just the one the closing prompt is about),
+09.07.1.2 re-runs the audit. Result:
+
+- `RuntimeLifecycleCodec` — production-wired in `onde-sdk-java-pro`
+  (post-09.07.1.1, F-16 closure).
+- `NodeTrustCodec` — production-wired in `onde-store/store-server`
+  (D46.3 / 09.10 NodeTrustLog).
+- `IndexEntryCodec` — production-wired in
+  `onde-store/store-server/internal/index/IndexManager`.
+- `ExternalTimeAnchorCodec` — production-wired in
+  `onde-store/store-server/anchor/DefaultStoreAnchorEmitter`
+  (this prompt — closes F-17).
+- `AggregationPartialCodec` — **NO production caller**. Defines the
+  `aggregation.partial` lifecycle event that the SDK aggregation
+  runtime (`PartialAggregationStore`) ought to emit at flush time;
+  the runtime currently uses an internal `OndeEventCodec`-based
+  encoding instead. New finding **F-18** logged in
+  `onde-verify-python/findings.md` as an OPEN — DEFERRED follow-up
+  (same anti-pattern as F-17; the integration target requires
+  customer-config decisions that belong in a separate prompt).
+
+**Rationale.** Closing F-17 in isolation would leave a methodology
+gap if F-18 went unsurfaced — the 09.07.1.1 audit lesson explicitly
+demands the broader sweep on every prompt that closes one of these
+findings. F-18 follows the same shape (codec exists, SPI exists,
+production wire-up missing); deferring it preserves prompt scope
+without losing visibility.
+
 ## D51 — Non-existence proofs (prompt 09.15, added 2026-05-09)
 
 D51 introduces enumeration-based "proof of non-existence" primitives
