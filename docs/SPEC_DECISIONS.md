@@ -4121,3 +4121,136 @@ a full PDF/A validator. The browser path is small enough that
 hand-validation suffices for v0.1.0; if we later need automated
 browser conformance we can reuse the existing Playwright surface
 that the WASM cross-impl harness already provisions in CI.
+
+## D54 — Witness resilience patterns (prompt 09.05 Witness-narrowed, added 2026-05-09)
+
+D54 captures the resilience-pattern selection for the Witness
+external dependencies: the input-source poll loop (Kafka, CDC)
+and the output-writer write path (S3, filesystem). The full
+prompt 09.05 also targets the SDK gRPC client; that scope is
+**deferred to a future prompt 09.05.1** (v0.1.1) and is not
+covered by D54.
+
+### D54.1 — Pattern selection per dependency
+
+**Decision.** The Witness wires Resilience4j retry and a
+purpose-built per-attempt timeout around two external
+dependencies; circuit breaker is intentionally not used at the
+witness boundary in v0.1.0.
+
+| Dependency                | Retry | Backoff      | Per-attempt timeout | Circuit breaker | Rationale |
+|---------------------------|-------|--------------|---------------------|-----------------|-----------|
+| `EventSource.start` (Kafka poll, CDC poll) | yes (10 attempts) | exponential, 100 ms → 5 s, ×2.0 | 30 s | **no** | Kafka client carries its own retry/backoff for transient broker errors; layering a circuit breaker would mask Kafka-side semantics and surface fail-fast errors that the consumer-group rebalance would otherwise have absorbed. |
+| `ProofWriter.write` (S3 PutObject, filesystem) | yes (5 attempts) | exponential, 500 ms → 30 s, ×2.0 | 60 s | **no** | The writer is single-target per call; retry-with-timeout is sufficient. Multipart uploads (post-MVP) keep the per-attempt timeout at 60 s. |
+| Native-Mode gRPC-to-Store | n/a in v0.1.0 (not wired into the Witness sink) | — | — | **planned** in v0.1.1 | The Native-Mode integration arrives with prompt 09.05.1; the gRPC path is the appropriate place for a circuit breaker because failure cascades amplify back to the Store cluster. |
+
+**Anti-patterns explicitly rejected** (mirrors prompt 09.05
+§"Anti-patterns to avoid"):
+
+1. Constant backoff (`multiplier = 1.0`) — `RetryPolicy`
+   constructor rejects values below 1.0 to prevent
+   thundering-herd retries on shared-outage events.
+2. Unbounded retries — `maxAttempts` is a required positional
+   parameter; the YAML config exposes it as a tunable bound.
+3. Retrying non-retryable errors (`IllegalArgumentException`,
+   `NullPointerException`, HTTP 4xx other than 429,
+   `INVALID_ARGUMENT` / `NOT_FOUND` / `PERMISSION_DENIED`) —
+   `RetryableClassifier.isFatalShape` short-circuits these
+   without consuming retry budget.
+4. Internal timeout > caller SLA — defaults are conservative
+   (30 s Kafka, 60 s S3) so external SLAs (typically 60-120 s)
+   are tighter than the witness internals.
+
+### D54.2 — Configuration surface
+
+**Decision.** A single optional `resilience:` block in the
+witness YAML exposes per-dependency knobs:
+
+```yaml
+resilience:
+  kafka_poll:
+    max_attempts: 10
+    initial_backoff_ms: 100
+    max_backoff_ms: 5000
+    attempt_timeout_ms: 30000
+    multiplier: 2.0
+  s3_write:
+    max_attempts: 5
+    initial_backoff_ms: 500
+    max_backoff_ms: 30000
+    attempt_timeout_ms: 60000
+    multiplier: 2.0
+```
+
+Absent block → `ResilienceConfig.defaults()`. Partial overrides
+merge with defaults at the `RetrySection.merge()` call site so
+operators only need to specify the fields they actually want to
+change. Validation is enforced by the `RetryPolicy` record's
+canonical constructor; the failure-mode error messages name the
+violated rule (e.g. "multiplier must be >= 1.0 (anti-pattern:
+constant backoff = thundering herd)").
+
+The block schema is documented in
+`onde-witness/docs/configuration.md` under §`resilience`.
+
+### D54.3 — Metrics surface
+
+**Decision.** The witness exports five Micrometer counters via a
+`WitnessMetrics` SPI; the witness server wires a default
+`SimpleMeterRegistry` and operators can swap it for the registry
+that matches their observability stack (Prometheus, OTel,
+CloudWatch).
+
+- `onde_witness_kafka_poll_retries_total`
+- `onde_witness_kafka_poll_failures_total`
+- `onde_witness_s3_write_retries_total`
+- `onde_witness_s3_write_failures_total`
+- `onde_witness_s3_write_timeouts_total`
+
+Counter prefix `s3_write` is used even when the underlying
+`ProofWriter` is filesystem; the prefix is a metric-namespace
+choice rather than a sink-type assertion. Re-namespacing if a
+non-S3 sink becomes the dominant production target is a
+backward-compatible operational decision (no spec change).
+
+### D54.4 — Architectural placement: decorators in `witness-core`
+
+**Decision.** The resilience layer lives in
+`io.onde.witness.core.resilience` as a package of decorators that
+wrap the SPI types (`EventSource`, `ProofWriter`). Wiring happens
+in `WitnessServerApplication.run` immediately after SPI
+resolution. Adapters (`onde-adapters/adapters-kafka-bridge`) and
+sinks (`onde-witness/witness-sink-s3`) remain free of resilience
+concerns — the decorators handle them transparently.
+
+**Rationale.** Keeping resilience in the witness-core layer
+means:
+
+1. New adapters (Postgres CDC, webhook ingest) inherit retry +
+   timeout for free without per-adapter retry plumbing.
+2. New sinks (GCS, Azure Blob) inherit S3-style retry semantics
+   without rewriting the same logic.
+3. The audit-and-test surface for resilience is centralised at
+   one place and one set of tests, mirroring how `RotationPolicy`
+   already centralises rotation semantics.
+
+### D54.5 — SDK-side resilience deferred to v0.1.1
+
+**Decision.** Prompt 09.05 §2 (SDK gRPC client wrapping) is
+explicitly **out of scope** for D54. The SDK `OndeClient` will
+gain Resilience4j retry + circuit-breaker + time-limiter wrappers
+in a follow-up prompt 09.05.1 in v0.1.1. The SDK side is
+captured as a finding in `onde-verify-python/findings.md` (F-13)
+so the cross-impl conformance reviewer has explicit context.
+
+**Rationale.** Two-repo touch-points in one tier slot exceed the
+30-60 minute envelope; deferral does not block v0.1.0 because the
+SDK wire format is unchanged and the witness side is the
+dominant production surface for transient-failure exposure.
+
+### D54.6 — Spec patch
+
+**Decision.** Spec v3.1.1 → v3.1.2 (`onde_technical_spec_v3.0.md`).
+The bump is a one-line entry in the patch-increment narrative
+referencing D54 and the witness-narrowed scope. The wire format
+is unchanged; the change is purely operational.

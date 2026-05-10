@@ -1,6 +1,6 @@
 # Onde — Technical Specification
 
-**Document version:** v3.1.1  
+**Document version:** v3.1.2  
 **Date:** 2026-05-10  
 **Acronym:** Open Notarization for Distributed Events  
 **Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3 and the
@@ -141,6 +141,17 @@ signing remains the v0.1.0 default; hardware-backed is a configuration switch. S
 bytes are byte-identical between the software and hardware paths so verifiers (Java,
 Python, Rust, WASM) need no D52-specific code — D-CC cross-impl conformance is
 unaffected. See §3.6, §6.5.
+
+The v3.1.2 patch increment (2026-05-10) adds Witness-side resilience hardening (D54 /
+prompt 09.05 Witness-narrowed): Resilience4j retry plus per-attempt timeout decorators
+around the `EventSource.start` poll loop and the `ProofWriter.write` write path; an
+optional `resilience:` block in the Witness YAML config; a `WitnessMetrics` SPI with a
+Micrometer-backed implementation; and five new operational counters
+(`onde_witness_kafka_poll_retries_total`, `onde_witness_kafka_poll_failures_total`,
+`onde_witness_s3_write_retries_total`, `onde_witness_s3_write_failures_total`,
+`onde_witness_s3_write_timeouts_total`). Wire format is unchanged. The SDK gRPC client
+resilience scope from prompt 09.05 §2 is deferred to a follow-up prompt 09.05.1 in
+v0.1.1; see `SPEC_DECISIONS.md` D54.5 for the rationale.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
