@@ -3754,3 +3754,39 @@ build is green out-of-the-box and CI environments that install
 SoftHSM2 (the `onde-sdk-java` repo's CI image does so) get the
 real-PKCS#11 coverage. The unit-test layer ensures we still catch
 configuration / wiring regressions independently of SoftHSM2.
+
+
+## D48 — Post-09.06.5 implementation decisions consolidation (prompt 09.12 v2, added 2026-05-10)
+
+> **D48 — Post-09.06.5 implementation decisions consolidation.**
+> Decisions D44 (aggregation runtime), D45 (query index), D46
+> (mTLS), D47 (annotation runtime), D49 (multi-party signing),
+> D50 (external time anchoring), D51 (proof of non-existence),
+> and D52 (PKCS#11 hardware keys) collectively close the v0.1.0
+> commercial layer architecture. Each decision was implemented
+> via a corresponding 09.x prompt with cross-impl harness
+> validation where wire format was affected. See Appendix B for
+> the consolidated decision register.
+
+**Decision number ordering note.** D48 is logged after D52 in this file
+because D49–D52 were each appended at their implementation prompts'
+Phase 1 (09.13–09.16) before 09.12 v2 ran. D48 is a cross-reference
+entry, not a new architectural choice; it is intentionally numerically
+lower than the implementation decisions it consolidates because the
+five-review synthesis assigned the D48 slot to the consolidation work
+but execution-time ordering (D49–D52 individually shipped first, then
+09.12 v2 closed the wrap-up) means D48 lands chronologically last.
+
+**Cross-references.**
+- Appendix B in `docs/onde_technical_spec_v3.0.md` carries the
+  consolidated D44–D52 + D48 row inventory.
+- Strategic positioning that contextualises the consolidation lives
+  in `docs/STRATEGY_DECISIONS.md` §11 (S1, S5, S20, S21, S22).
+- `docs/onde_technical_spec_v3.0.md` is bumped from v3.0.x churn to
+  v3.1.0 in the same prompt (Phase 4) to mark the post-09.06.5
+  v0.1.0-ready specification.
+
+**Out of scope for D48.** No new architectural choices. If a gap
+surfaces while consolidating, it is logged as a finding for the
+09.07 alignment audit rather than resolved here (per 09.12 v2
+anti-pattern rule "Don't add new architectural decisions in 09.12").
