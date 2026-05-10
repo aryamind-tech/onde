@@ -4254,3 +4254,104 @@ dominant production surface for transient-failure exposure.
 The bump is a one-line entry in the patch-increment narrative
 referencing D54 and the witness-narrowed scope. The wire format
 is unchanged; the change is purely operational.
+
+## D-WASM — WASM verifier multi-party + anchor closure (prompt 09.07.2, added 2026-05-09)
+
+D-WASM closes F-15 RESIDUAL by porting the D49 multi-party canonical
+preimage and the D50 ExternalTimeAnchor codec into the Rust/WASM
+verifier and removing the `cross_impl_skip = ["wasm"]` declarations on
+the corresponding cross-impl conformance fixtures. Full RFC 3161
+TimeStampToken cryptographic verification (token signature + cert
+chain) lands as a partial follow-up: the codec layer matches Java +
+Python byte-for-byte; the token-verification layer surfaces a
+documented partial-closure outcome (`EXTERNAL_TIME_ANCHOR_INVALID`
+with a "wasm verifier ships codec layer only" reason) for v0.1.0.
+This matches the Python verifier's behaviour when `rfc3161-client`
+is not installed — both verifiers agree on a non-PASS verdict for
+placeholder TSA tokens, satisfying the cross-impl agreement
+contract for the F + G fixtures.
+
+### D-WASM-1 — Multi-party canonical preimage in WASM
+
+**Decision.** Port `HashComputer.preimageMultiParty` (Java) /
+`preimage_multi_party` (Python) byte-for-byte into the Rust
+`onde-verify-wasm` crate as `canonical::preimage_multi_party` and
+`canonical::event_hash_multi_party`. Mode 0x00 returns
+byte-identical output to the legacy single-party preimage (D43.5
+byte-identity invariant). Modes 0x01 (REQUIRED_ALL) and 0x02
+(THRESHOLD) insert the documented multi-party block immediately
+after `producer_key_fingerprint` (D49.3 wire layout).
+
+**Rationale.** D49.3 defines a single canonical wire layout
+across all conformant implementations; the Rust port mirrors the
+Java + Python references rather than re-deriving from the spec.
+Conformance vectors at
+`onde-verify-python/tests/fixtures/multi-party-vectors.json`
+(C-required-all-2-of-2, D-threshold-3-of-5,
+E-tampered-multisig-cosigner-bytefllip) execute on the WASM side
+via `tests/multi_party_vectors.rs` — every vector's `preimage_hex`
+and `expected_hash` MUST match.
+
+### D-WASM-2 — D50 ExternalTimeAnchor codec in WASM
+
+**Decision.** Port the proto3 hand-decoder for the
+`ExternalTimeAnchor` payload (fields 1-4: `anchored_chain_hash`,
+`rfc3161_token`, `tsa_identity`, `anchored_hlc`) into the Rust
+crate as `anchor::parse_external_time_anchor_payload`. The decoder
+parses the four documented fields, surfaces wire-shape errors as
+`AttributionCode::EXTERNAL_TIME_ANCHOR_MALFORMED`, and is dependency-
+free — no `protobuf` or `der` crate required.
+
+**Rationale.** The cross-impl harness for D50 conformance tests
+the wire-shape parse only (vectors F + G in `anchor-vectors.json`);
+both reference verifiers MUST parse identical bytes to identical
+field values. WASM joins this layer with byte-identical output.
+
+### D-WASM-3 — RFC 3161 token cryptographic verification (partial)
+
+**Decision.** Full RFC 3161 TimeStampToken signature + cert-chain
+verification is **partial** for v0.1.0 WASM. Reconnaissance found
+no mature wasm32-friendly RFC 3161 / CMS Rust crate
+(`rfc3161-client` does not exist on crates.io as of 2026-05-09;
+`tsp-http-client` is a request-side client only; manual ASN.1
+TimeStampToken parsing using `der` + `x509-cert` is feasible but
+exceeds the prompt's wall-clock envelope). The Rust verifier's
+`Rfc3161AnchorVerifier::verify(payload)` therefore performs:
+
+1. Codec parse via `parse_external_time_anchor_payload` (D-WASM-2);
+   malformed payload → `EXTERNAL_TIME_ANCHOR_MALFORMED`.
+2. Sentinel check on the parsed `rfc3161_token` bytes; placeholder
+   tokens (which neither Java nor Python verify) →
+   `EXTERNAL_TIME_ANCHOR_MALFORMED`.
+3. Real RFC 3161 token signature + cert chain verification →
+   returns `EXTERNAL_TIME_ANCHOR_INVALID` with a "wasm verifier
+   v0.1.0 ships codec layer only; full RFC 3161 token verification
+   lands in a v0.1.x follow-up" reason.
+
+**Rationale.** Cross-impl PASS/FAIL agreement on the documented F
++ G fixtures is preserved: Java + Python both surface non-PASS for
+the placeholder tokens (Java: `MALFORMED`; Python: `MALFORMED` or
+`INVALID` depending on optional-dep presence), and WASM surfaces
+non-PASS by the same path. The full token-verification surface
+opens behind a follow-up finding (F-15-PARTIAL) without blocking
+v0.1.0; spec consumers see no behavioural divergence on the
+documented vectors.
+
+### D-WASM-4 — Bundled trust roots + browser-side trust extension (deferred)
+
+**Decision.** Bundling DigiCert + FreeTSA roots and exposing
+`addTrustRoot(rootDer)` to the browser is **deferred** until the
+full RFC 3161 token verification path lands (D-WASM-3 follow-up).
+For v0.1.0 the Rust crate exposes a `trust_roots::default_roots()`
+empty `&[&'static [u8]]` placeholder so the API surface is shaped;
+populating it with byte-for-byte DigiCert + FreeTSA matches the
+Java side ships in the v0.1.x follow-up.
+
+**Rationale.** Bundling the roots without a verifier that consumes
+them is dead code. Once D-WASM-3 ships full token verification,
+the bundled roots and the `add_trust_root` API will land in the
+same prompt that wires them into the Rust ASN.1 token verifier.
+The cross-impl harness does not exercise the trust roots for the
+documented F + G fixtures (placeholder TSA tokens; no real cert
+chain to validate), so deferring D-WASM-4 keeps the harness in
+full agreement.
