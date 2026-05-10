@@ -1836,6 +1836,93 @@ The `Ordering` enum is added to `onde-sdk-java-core` alongside the
 `@OndeConsumer` annotation; the dispatch runtime is in
 `onde-sdk-java-pro`.
 
+### D44.8 — Aggregation partial emission ordering: checkpoint-then-emit (prompt 09.07.1.3, F-18 closure)
+
+**Decision.** `AggregationProducerProcessor` invokes the lifecycle
+`PartialAggregationEmitter.emitPartial(...)` ONLY AFTER the partial
+state has durably persisted via `PartialAggregationStore.put(state)`.
+The checkpoint is the authoritative durable state; the lifecycle
+emission is observation. An emit failure MUST NOT abort the aggregation
+step — the production `DefaultPartialAggregationEmitter` logs/meters
+failures and returns normally so the processor can continue accepting
+inputs.
+
+**Rationale.** The opposite ordering ("emit then checkpoint") opens a
+window where the lifecycle chain witnesses an `aggregation.partial`
+event whose state is then lost on a crash before the RocksDB write
+flushes. Checkpoint-first guarantees that any emitted partial event
+corresponds to state that survives a restart; replay (D44.9) re-emits
+the byte-identical event. The asymmetric "checkpoint mandatory, emit
+best-effort" failure-mode rule is identical to the F-16 `consumer.error`
+handling (D47.2c) and the F-17 `external.time-anchor` emission
+(D50.7) — lifecycle emission failures are observation gaps, never data
+loss.
+
+**Test contract.** `AggregationPartialEmissionTest#emissionIsSynchronousWithCheckpoint`
+asserts the store contains the post-checkpoint state at the moment the
+captured emission fires. The test uses a synchronous in-memory capture
+sink (no async or batching) so the ordering is observable.
+
+**Wiring.** `AggregationProducerProcessor.Builder.partialEmitter(...)`
+defaults to `PartialAggregationEmitter.noop()` for backward compat with
+existing call sites (the `AggregationProducerProcessorTest` setup from
+09.08 / 09.11 continues to work without passing an emitter). Production
+deployments wire `DefaultPartialAggregationEmitter` over the producer's
+lifecycle chain via `OndeRuntime.emitLifecycle(schemaHash, payload)` —
+the same seam D47.1c added.
+
+### D44.9 — Aggregation partial replay byte-determinism (prompt 09.07.1.3, F-18 closure)
+
+**Decision.** A restart that re-loads a partial from
+`PartialAggregationStore` and re-emits MUST produce a byte-identical
+`aggregation.partial` payload to the original emission. The codec
+inputs derived from a given `PartialState` are deterministic:
+
+* `aggregation_id` = `state.correlationKey()` (deterministic from the
+  upstream input event).
+* `received_hash` = the chain hash of the input event whose arrival
+  triggered this checkpoint. On the live path the processor passes the
+  just-arrived event's `hash()`; on `recover()` replay paths the
+  processor passes `state.foldedInputHashes().get(state.foldedInputHashes().size()-1)`
+  (the deterministic last folded input hash) so the re-emission is
+  byte-identical to the original.
+* `waiting_for` = the declared input log names NOT YET present in
+  `state.received()`, in the processor's declared input order
+  (deterministic from the static `inputs` list).
+* `partial_state` = `PartialAggregationStore.encode(state)` — the
+  internal RocksDB encoding (D44.5 § "the encoded form matches what the
+  rest of the runtime emits — no parallel codec to maintain"). Reusing
+  the internal codec means a verifier reading the lifecycle event
+  reconstructs the same in-memory `PartialState` that the producer
+  checkpointed; no parallel codec to keep in sync.
+
+**Why deterministic HLC matters.** The lifecycle `OndeEvent` envelope
+the emission produces carries an HLC. The current
+`OndeRuntime.emitLifecycle(...)` path stamps `clock.now()` at emit
+time, which IS non-deterministic across restart. The
+**byte-identity guarantee at D44.9 is on the AggregationPartial proto
+payload**, not on the surrounding `OndeEvent` envelope HLC — the
+verifier's downstream-duplicate-is-no-op behaviour relies on the
+payload bytes (specifically the `aggregation_id` + `received_hash`
+pair) being the same so the verifier identifies the duplicate
+emission, not on the envelope HLC matching. This matches D44.5's
+recovery-via-replay model: the AggregationPartial proto IS the
+persisted state; the envelope is just the chain wrapper.
+
+**Test contract.** `AggregationPartialEmissionTest#duplicateEmissionAfterRestartIsByteIdentical`
+captures the AggregationPartial proto bytes of the live-path emission,
+then constructs a fresh processor (different `OndeRuntime` instance,
+different HLC clock) and feeds the same `PartialAggregationStore`
+through `recover()`-style logic, asserting the captured payload bytes
+on the second emission are byte-equal to the first.
+
+**Backward compat.** `PartialState.foldedInputHashes()` is added as an
+in-memory derived accessor (computed from `state.received()` values'
+`OndeEvent.hash()` sorted lexicographically). This is NOT persisted —
+the on-disk encoding stays at format version 1 from D44.5; the
+hashes are reconstructable on decode because the full `OndeEvent` per
+slot is already in the encoded value. Zero migration risk.
+
 ---
 
 ## D45 — Query index (prompt 09.09, added 2026-05-09)
