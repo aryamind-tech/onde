@@ -149,9 +149,25 @@ optional `resilience:` block in the Witness YAML config; a `WitnessMetrics` SPI 
 Micrometer-backed implementation; and five new operational counters
 (`onde_witness_kafka_poll_retries_total`, `onde_witness_kafka_poll_failures_total`,
 `onde_witness_s3_write_retries_total`, `onde_witness_s3_write_failures_total`,
-`onde_witness_s3_write_timeouts_total`). Wire format is unchanged. The SDK gRPC client
-resilience scope from prompt 09.05 §2 is deferred to a follow-up prompt 09.05.1 in
-v0.1.1; see `SPEC_DECISIONS.md` D54.5 for the rationale.
+`onde_witness_s3_write_timeouts_total`). Wire format is unchanged.
+
+The SDK-side resilience scope originally deferred under D54.5 closes in 2026-05-09
+under D54.7 (prompt 09.07.3) as a documented no-op: the SDK does not ship a gRPC
+client in v0.1.0 (no `OndeClient`, no `ManagedChannel`, no protobuf stub), so there
+is no gRPC call site to wrap. Integration with `onde-store` is in-process via
+`ProducerContext` and chain heads persist through the embedded RocksDB
+`EmbeddedChainHeadStore`. A forward-compatible resilience kit ships under
+`io.onde.sdk.pro.resilience` (`DefaultGrpcResilienceConfig`,
+`RetryableSinkClassifier`, `ResilientEventSink`) that customers can opt into when
+they wire a remote `EventSink` (gRPC, HTTP, Kafka, …) in v0.1.x. `OndeMetrics`
+(D47.6) gains `recordSinkRetry` / `recordSinkTimeout` /
+`recordSinkCircuitBreakerTransition` so the Spring Boot starter's Micrometer wrapper
+re-exposes operator metrics under the names specified in the original prompt 09.05
+SDK surface (`onde_sdk_grpc_retries_total`, `onde_sdk_grpc_circuit_breaker_state`,
+`onde_sdk_grpc_timeouts_total`). See `SPEC_DECISIONS.md` D54.7 / D54.8 / D54.9 for
+the rationale; this paragraph is a documentation update only — no version bump
+because the wire format and the default in-process integration path remain
+unchanged.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -2216,6 +2232,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D52 | Hardware-backed key management via PKCS#11: opt-in `Pkcs11EventSigner` in `onde-sdk-java-core` whose signature bytes are byte-identical to the software signer (D52.1, verifiers unchanged → D-CC unaffected); shared YAML configuration shape across Witness / Store / Spring starter with PIN sourced from env var, never inline (D52.2); on-HSM key generation via JCA `KeyPairGenerator.getInstance("EC", provider)` so the private scalar is created inside the token (D52.3); validated targets AWS CloudHSM + Google Cloud HSM + Azure Dedicated HSM + SoftHSM2, on-prem HSMs architecturally supported but unvalidated (D52.4); public `EventSigner` API unchanged so customer application code is identical regardless of where the key lives (D52.5); SoftHSM2-gated tests via `@EnabledIfSoftHsmAvailable` keep the build green when SoftHSM2 isn't installed (D52.6). Closes 09.16. Cross-impl conformance unchanged because the wire signature is unchanged. | §3.6, §6.1, §6.5 |
 | D53 | Evidence summary presentation layer over `.owp` verification: `EvidenceSummary` record as a parallel projection of `VerificationReport` for non-developer audiences (D53.1); six-section content surface — header / chain of custody / cryptographic checks / event manifest / trust model / verifier footer (D53.2); evidence-grade visual discipline — serif body, status-only colour, grouped-hex hashes, no decorative gradients / shadows (D53.3); browser verifier `verify.aryamind.ma` upgrade to render the same HTML inline post-verification with `window.print()` Download-PDF button (D53.4); `onde evidence-package` CLI for multi-file ZIP bundling with chain-of-custody metadata (D53.5); custodian signing leverages D52's `Pkcs11EventSigner` when `--pkcs11-*` flags are set, software key path otherwise (D53.6); license boundary — single-file summary in open layer (Apache 2.0), multi-file bundling + custodian signing in proprietary `onde-cli` (D53.7); PDF rendering via `com.openhtmltopdf:openhtmltopdf-pdfbox` (D53.8 — pure Java, no native deps); golden-file HTML tests with volatile-field stripping plus PDF structural-validity tests via PDFBox (D53.9). Closes 09.17. Implemented in `io.onde.verify.evidence` (Apache 2.0) + `io.onde.cli.evidence` (proprietary) + `verify.aryamind.ma` (web). | §7.4, §7.9 |
 | D48 | Post-09.06.5 implementation decisions consolidation: cross-reference entry collecting D44 (aggregation runtime), D45 (query index), D46 (mTLS), D47 (annotation runtime), D49 (multi-party signing), D50 (external time anchoring), D51 (proof of non-existence), D52 (PKCS#11 hardware keys) as the v0.1.0 commercial layer architecture. Each decision was implemented via a corresponding 09.x prompt with cross-impl harness validation where wire format was affected. Closes 09.12 v2. Numerically lower than D49–D52 because the consolidation slot was reserved at the five-review synthesis time but execution-time ordering shipped D49–D52 individually first. | This appendix; §13 cleanup; STRATEGY_DECISIONS S1, S5, S20, S21, S22 (via §11). |
+| D54 | Resilience patterns. Witness-side (D54.1–D54.4, prompt 09.05): pattern selection per dependency (Resilience4j retry + per-attempt timeout around `EventSource.start` Kafka/CDC poll and `ProofWriter.write` S3/filesystem write; circuit breaker intentionally not used at the witness boundary in v0.1.0); optional `resilience:` YAML config block; `WitnessMetrics` SPI with five operational counters (`onde_witness_kafka_poll_retries_total`, `onde_witness_kafka_poll_failures_total`, `onde_witness_s3_write_retries_total`, `onde_witness_s3_write_failures_total`, `onde_witness_s3_write_timeouts_total`); decorator placement in `witness-core` so adapters and sinks remain free of resilience concerns. SDK-side closure (D54.5 deferred at 09.05; closed at 09.07.3 under D54.7–D54.9 as a no-op): the SDK does not ship a gRPC client in v0.1.0 (no `OndeClient`, no `ManagedChannel`, no protobuf stub), so there is no gRPC call site to wrap; integration with `onde-store` is in-process via `ProducerContext`. A forward-compatible kit ships under `io.onde.sdk.pro.resilience` (`DefaultGrpcResilienceConfig`, `RetryableSinkClassifier` with conservative don't-retry-unknown default per D54.8, `ResilientEventSink` decorator) for customers who later wire a remote `EventSink`; `OndeMetrics` (D47.6) gains `recordSinkRetry` / `recordSinkTimeout` / `recordSinkCircuitBreakerTransition` so Spring Boot starter Micrometer wrappers re-expose `onde_sdk_grpc_retries_total` / `onde_sdk_grpc_circuit_breaker_state` / `onde_sdk_grpc_timeouts_total` (D54.9). D54.6 documents the v3.1.1 → v3.1.2 spec patch for the witness-side increment; D54.7 closure required no spec version bump. Closes F-13. | §1, §6.2 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
