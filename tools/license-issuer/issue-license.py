@@ -117,6 +117,41 @@ def _read_private_key(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def _resolve_private_key(args: argparse.Namespace) -> bytes:
+    """Resolve the private key from one of three sources, in order of precedence:
+
+    1. ``--private-key`` (or default ``--private-key-file``) when explicitly passed
+       on the command line — operator-workstation local-file mode.
+    2. The ``LICENSE_PRIVATE_KEY`` environment variable (PEM contents, NOT a path) —
+       GitHub Secrets / CI-issuance mode (Stage B §7 Option A).
+    3. Hard fail with operator-actionable guidance.
+
+    Mode 2 is the load-bearing path for the issuance GitHub Actions workflow at
+    aryamind-tech/onde-license-issuer; the secret is injected as the PEM body
+    (multi-line) and never lands on disk in the runner.
+    """
+    if args.private_key:
+        return _read_private_key(Path(args.private_key).expanduser())
+    env_pem = os.environ.get("LICENSE_PRIVATE_KEY")
+    if env_pem:
+        if "BEGIN" not in env_pem or "PRIVATE KEY" not in env_pem:
+            raise SystemExit(
+                "LICENSE_PRIVATE_KEY env var does not look like a PEM private key. "
+                "Expected the full PEM body including the BEGIN/END markers. "
+                "On GitHub Actions, paste the PEM (newlines preserved) into the "
+                "repository secret named LICENSE_PRIVATE_KEY."
+            )
+        return env_pem.encode("utf-8")
+    raise SystemExit(
+        "no private key source available. supply one of:\n"
+        "  --private-key <path>          local file (operator-workstation mode)\n"
+        "  LICENSE_PRIVATE_KEY env var   PEM contents (CI / GitHub Secrets mode)\n"
+        "the Aryamind license-issuer private key stays on the operator's secret-"
+        "managed storage (1Password / GitHub Secrets); it is NEVER committed to a "
+        "repository or stored at a predictable path in any image."
+    )
+
+
 def _read_public_key(path: Path) -> bytes:
     if not path.exists():
         raise SystemExit(f"public key not found at {path}")
@@ -130,7 +165,7 @@ def issue(args: argparse.Namespace) -> int:
             f"{SUPPORTED_TIERS}. proceeding anyway; verifier accepts any non-blank string.\n"
         )
 
-    private_key = _read_private_key(Path(args.private_key).expanduser())
+    private_key = _resolve_private_key(args)
     issued_at = dt.datetime.now(dt.timezone.utc)
     expires_at = issued_at + _parse_duration(args.expires_in)
     if expires_at <= issued_at:
@@ -240,10 +275,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     issuep.add_argument(
         "--private-key",
-        required=True,
+        default=None,
         help=(
-            "path to Aryamind license-issuer private key (PEM). stays on operator workstation; "
-            "never on customer infrastructure"
+            "path to Aryamind license-issuer private key (PEM) — operator-workstation mode. "
+            "if omitted, the CLI reads the PEM body from the LICENSE_PRIVATE_KEY environment "
+            "variable instead (GitHub Secrets / CI-issuance mode). exactly one source is "
+            "required"
         ),
     )
     issuep.add_argument(

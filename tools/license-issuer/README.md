@@ -30,6 +30,10 @@ location for local invocations:
 
 ## Issue a license
 
+The CLI accepts the private key from **either** of two sources — pick one:
+
+### Mode A — local file (operator-workstation issuance)
+
 ```bash
 python3 tools/license-issuer/issue-license.py issue \
     --customer-id "acme-2026-q2-pilot" \
@@ -41,7 +45,25 @@ python3 tools/license-issuer/issue-license.py issue \
     --output acme-2026-q2-pilot.jwt
 ```
 
-Outputs:
+### Mode B — environment variable (GitHub Secrets / CI issuance)
+
+Used by the workflow at
+[`aryamind-tech/onde-license-issuer`](https://github.com/aryamind-tech/onde-license-issuer)
+where the PEM body lives in the `LICENSE_PRIVATE_KEY` repo secret and is
+injected into the runner's env for the duration of the issuance step
+only. It never lands on disk.
+
+```bash
+export LICENSE_PRIVATE_KEY="$(cat ~/.aryamind/license-issuer-private.pem)"
+python3 tools/license-issuer/issue-license.py issue \
+    --customer-id "acme-2026-q2-pilot" \
+    --tier pilot \
+    --expires-in 90d \
+    --output acme-2026-q2-pilot.jwt
+unset LICENSE_PRIVATE_KEY
+```
+
+Outputs (both modes):
 
 - The signed JWT written to `acme-2026-q2-pilot.jwt` (mode 0600).
 - A JSON summary on stderr with the decoded claim values + TTL.
@@ -55,7 +77,7 @@ Argument reference:
 | `--expires-in` | yes | `90d` / `6mo` / `1y` or `2026-08-15` / `2026-08-15T00:00:00Z` |
 | `--topics` | no (default 0) | licensed Kafka topic count cap (0 = unbounded, audit backstop) |
 | `--events-per-month` | no (default 0) | licensed monthly event volume cap (0 = unbounded, audit backstop) |
-| `--private-key` | yes | path to Aryamind license-issuer private PEM |
+| `--private-key` | one of (--private-key) or (LICENSE_PRIVATE_KEY env) | path to Aryamind license-issuer private PEM. omit to use env-var mode |
 | `--output` | no | write JWT to file (mode 0600). default = stdout |
 | `--issuer` | no | JWT `iss` claim. default = `aryamind-tech` |
 

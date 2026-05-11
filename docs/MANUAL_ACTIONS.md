@@ -178,37 +178,93 @@ private delivery).
 - Placeholder license-public-key PEMs in both repos' `src/main/resources/license/`
 
 **Operator actions:**
-1. **Generate the Aryamind license-issuance keypair** (RSA, 2048-bit
-   minimum, 4096-bit recommended). Private key stays in 1Password / HSM /
-   secret manager — never on disk in version control.
-2. **Replace the placeholder public-key PEMs** in:
+
+Issuance architecture: **GitHub Secrets path (Stage B §7 Option A).** The
+RSA-4096 private key is generated interactively on a secure workstation,
+uploaded to GitHub Secrets as `LICENSE_PRIVATE_KEY` on a dedicated
+private repo (`aryamind-tech/onde-license-issuer`), and never persists on
+the operator's disk after that one-time setup. License issuance happens
+via a `workflow_dispatch` on that repo's GitHub Actions workflow; the
+emitted JWT lands as a workflow-run artifact for operator download +
+delivery to the customer.
+
+The local-file mode (`--private-key <path>`) remains supported for local
+testing + emergency offline issuance.
+
+1. **Generate the Aryamind license-issuance keypair** (interactive,
+   operator-workstation):
+   ```bash
+   openssl genrsa -out license-issuer-private.pem 4096
+   openssl rsa -in license-issuer-private.pem -pubout -out license-issuer-public.pem
+   chmod 600 license-issuer-private.pem
+   ```
+2. **Create the operator infrastructure repo** + bind the secret:
+   ```bash
+   # Create the private repo (one-time):
+   gh repo create aryamind-tech/onde-license-issuer --private \
+       --description "Aryamind operator infrastructure: license JWT issuance workflow"
+   # Push the workflow + README from the local staging directory:
+   cd /home/othman/projects/onde-license-issuer
+   git init && git add . && git commit -m "initial setup"
+   git remote add origin git@github.com:aryamind-tech/onde-license-issuer.git
+   git push -u origin main
+   # Bind the private key as a repo secret (PEM body, multi-line):
+   gh secret set LICENSE_PRIVATE_KEY \
+       --repo aryamind-tech/onde-license-issuer \
+       < license-issuer-private.pem
+   # Bind the cross-repo PAT so the workflow can read the issuer CLI
+   # from the private `onde` meta-repo:
+   gh secret set ONDE_CROSS_REPO_PAT \
+       --repo aryamind-tech/onde-license-issuer \
+       --body 'ghp_...your-existing-PAT...'
+   ```
+   The workflow file, README, and `.gitignore` are pre-staged for you at
+   `/home/othman/projects/onde-license-issuer/` (LAUNCH.02 Stage B work).
+3. **Send the public key to the agent** for committing to the placeholder
+   locations:
    - `onde-witness/witness-server/src/main/resources/license/license-public-key.pem`
    - `onde-store/store-server/src/main/resources/license/license-public-key.pem`
-   Both files have a `README.txt` with the format requirement.
-3. **Build the `aryamind-license-issuer` tool** — **DONE.** Python CLI at
-   `onde/tools/license-issuer/issue-license.py` (PyJWT-based,
-   RS256-signed JWT matching the format `LicenseVerifier` expects:
-   `customer_id` + `tier` + `exp` required, `topics` +
-   `events_per_month` optional). Smoke-tested with a throwaway keypair —
-   issue + verify roundtrip passes. Full README + pinned
-   `requirements.txt` ship alongside. Operator runs the CLI on a secure
-   workstation; private key stays in 1Password (path passed as
-   `--private-key` argument; never embedded in the CLI source).
-4. **Per-customer license issuance:** generate JWT on customer pilot
-   signature using the CLI:
+4. **Shred the local private key copy** once steps 2–3 are verified
+   working:
    ```bash
-   source ~/.aryamind/license-issuer-venv/bin/activate
-   python3 tools/license-issuer/issue-license.py issue \
-       --customer-id "acme-2026-q2-pilot" \
-       --tier pilot --expires-in 90d \
-       --private-key ~/.aryamind/license-issuer-private.pem \
-       --output acme-2026-q2-pilot.jwt
+   shred -uvz license-issuer-private.pem
    ```
-   Deliver the emitted `.jwt` via encrypted email or 1Password share per
-   D55. Renewal: re-run with fresh `--expires-in`; customer rolls the
-   `WITNESS_LICENSE_KEY` / `STORE_LICENSE_KEY` env var. See
-   `tools/license-issuer/README.md` for the full operator playbook
-   (delivery, renewal, compromise mitigation).
+   The only persistent copies thereafter are:
+   - GitHub Secrets on `onde-license-issuer` (single source of truth for
+     issuance)
+   - 1Password "Aryamind License Issuer" vault item (cold backup)
+5. **Issuer CLI** — **DONE.** Python CLI at
+   `onde/tools/license-issuer/issue-license.py` supports both
+   `--private-key <path>` (local-file mode) **and**
+   `LICENSE_PRIVATE_KEY` env var (Mode B, used by the GitHub Actions
+   workflow). RS256-signed JWT matches `LicenseVerifier` claim format
+   (`customer_id` + `tier` + `exp` required; `topics` +
+   `events_per_month` optional). Smoke-tested both modes — issue +
+   verify roundtrip passes.
+6. **Per-customer license issuance** (after Steps 1–4 are complete):
+   ```text
+   github.com → aryamind-tech/onde-license-issuer
+     → Actions → "Issue Aryamind commercial license" → Run workflow
+       customer_id      = acme-2026-q2-pilot
+       tier             = pilot
+       expires_in       = 90d
+       topics           = 1
+       events_per_month = 10000000
+       customer_email   = ops@acme.example   # memo only
+   ```
+   The workflow emits `<customer-id>-license.jwt` as a workflow-run
+   artifact (30-day retention) alongside a `delivery-memo.txt`. Operator
+   downloads the artifact, delivers the JWT via the agreed channel
+   (encrypted email, 1Password share, or customer secret-distribution
+   system per D55), and records the delivery in the operator's 1Password
+   audit vault.
+
+   Renewal: re-run the workflow with a fresh `--expires-in`; customer
+   rolls the `WITNESS_LICENSE_KEY` / `STORE_LICENSE_KEY` env var.
+
+   See `onde/tools/license-issuer/README.md` and
+   `onde-license-issuer/README.md` for the full operator playbook
+   (delivery, renewal, compromise mitigation, key rotation).
 
 ---
 
@@ -227,8 +283,21 @@ private delivery).
 - `onde-store/docs/delivery-package/cli/README.md` (mirror)
 
 **Operator actions:**
-1. **Generate cosign keypair** for image signing. Bind GitHub secrets:
-   - `COSIGN_PRIVATE_KEY`, `COSIGN_PASSWORD`
+1. **Cosign keypair** — **NOT NEEDED** (LAUNCH.02 Stage B decision:
+   switched to **keyless cosign / Sigstore**). The build-witness.yml +
+   build-store.yml workflows now use `cosign sign-blob` in keyless mode:
+   cosign auto-discovers the GitHub Actions OIDC token, obtains a
+   short-lived signing certificate from Sigstore's Fulcio, and anchors
+   the signature in Rekor (the public Sigstore transparency log).
+   - No `COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD` secrets needed.
+   - No long-lived signing key for an attacker to compromise.
+   - Customer verification proves "built by THIS workflow at THIS git
+     ref", stronger than a key-based provenance claim.
+   - Customer verification recipe is committed to
+     `docs/delivery-package/SIGNING_KEY.txt` in both witness + store
+     repos, and re-emitted per build to `cosign-status.txt` in the
+     workflow-run artifacts (with the exact run-specific certificate
+     identity strings).
 2. **Generate Aryamind release GPG key** for Channel B `.tar.gz.asc`
    signatures — **DONE.** Existing key
    `92A0F90DEC2F81A258D257514E31F70388F04EA8` (key id `4E31F70388F04EA8`)
