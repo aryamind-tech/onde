@@ -730,18 +730,28 @@ scenarios close that gap.
 - `scenarios/01-single-producer-happy-path/` — 1000 events, 1 `.owp`
 - `scenarios/02-multi-day-hlc-range/` — 1500 events across 3 days
   (scope reduced from "multi-anchor temporal" per F-E2E-1)
-- `scenarios/03-aggregation-runtime/` — invokes the
-  `AggregationPartialEmissionTest` (F-18 closure validation)
-  (scope reduced from "Kafka-roundtrip aggregator" per F-E2E-2)
+- `scenarios/03-aggregation-runtime/` — invokes the new
+  `AggregationRuntimeE2ETest` (real upstream producers + real
+  `AggregationProducerProcessor` + real `DefaultPartialAggregationEmitter`,
+  output chain re-walked for integrity) AND the existing
+  `AggregationPartialEmissionTest` (F-18 closure unit invariants).
+  Kafka-roundtrip aggregator container deferred to v0.1.x (F-E2E-2
+  resolved, packaging-only deferral)
 - `scenarios/04-restart-and-replay/` — SIGKILL Witness mid-stream,
   resume, 1000 events with zero duplicates / zero gaps (F-7 deferral
   validated at pipeline level)
 - `results/e2e-run-*.md` — aggregate run summaries
 
-**Latest run (2026-05-11T23:04Z):** all 4 scenarios PASS. Two
-findings (F-E2E-1, F-E2E-2) closed via scope reduction with explicit
-deferral rationale + post-MVP closure paths. One harness bug
-(F-E2E-0) fixed inline. See `docs/test-plans/e2e/results/`.
+**Latest run (2026-05-11):** all 4 scenarios PASS.
+- F-E2E-0 (harness regex bug): RESOLVED inline.
+- F-E2E-1 (Witness-side TSA absent): DEFERRED — defensible scope
+  reduction matching v0.1.0 architecture (anchors are Store-side).
+- F-E2E-2 (aggregation runtime exercised only at unit level):
+  RESOLVED same-day after operator pushback — real aggregator runtime
+  harness `AggregationRuntimeE2ETest` shipped; only the
+  Kafka-roundtrip packaging container deferred to v0.1.x.
+
+See `docs/test-plans/e2e/results/`.
 
 **Operator actions:**
 
@@ -770,8 +780,10 @@ pre-GA gate, not a per-commit gate).
   Witness `.owp` format bump if forensic-temporal anchoring is a
   pilot requirement.
 - **F-E2E-2**: `@OndeAggregationProducer` is a library, not a
-  runnable container in v0.1.0; first customer needing it triggers
-  the `onde-aggregator-cli` v0.1.x deliverable.
+  runnable container in v0.1.0; first customer needing a standalone
+  container triggers the `onde-aggregator-cli` v0.1.x deliverable.
+  Runtime *correctness in pipeline shape* is validated by
+  `AggregationRuntimeE2ETest` (LAUNCH.05 second-pass).
 
 ---
 

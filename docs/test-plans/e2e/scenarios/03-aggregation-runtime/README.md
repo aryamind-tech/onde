@@ -1,62 +1,82 @@
-# Scenario 03 — Aggregation runtime
+# Scenario 03 — Aggregation runtime (pipeline-shape harness)
 
-Exercises the `AggregationProducerProcessor` runtime end-to-end at the
-SDK level: two input chains, one aggregated output chain, with
-`aggregation.partial` lifecycle events fired per the F-18 closure
-(D44.8 + D44.9).
+Real aggregator runtime: two upstream Onde producers writing real
+chain events, an `AggregationProducerProcessor` consuming both streams,
+`aggregation.partial` lifecycle events and aggregated outputs landing
+on the aggregator's output chain. Output chain is re-opened post-run
+and every event is walked: chain integrity asserted (parentHash
+linkage), partial / data event counts checked.
 
-## Original prompt scope vs current scope
+## What runs
 
-LAUNCH.05 originally called for a full Kafka roundtrip: two Kafka
-topics → aggregator JVM → third Kafka topic → Witness → `.owp`.
-**v0.1.0 does NOT ship a runnable aggregator JVM image** — the
-`AggregationProducerProcessor` is a library, used by customers
-wiring it into their own JVM process. There is no `aggregator-main`
-class in `onde-sdk-java-pro` or `onde-store`.
+```
+producer-A.write().payload(key).send()     ─► chain-A      Chronicle Queue
+producer-B.write().payload(key).send()     ─► chain-B      Chronicle Queue
+                                                  │
+                              AggregationProducerProcessor.onInputEvent(...)
+                                                  │
+                                                  ▼
+                              chain-output   (Chronicle Queue)
+                              ├─ aggregation.partial lifecycle events
+                              │   (DefaultPartialAggregationEmitter →
+                              │    ctxOutput.writeLifecycleEvent)
+                              └─ aggregated data events
+                                  (outputProducer.write().payload().send())
+```
 
-Building a runnable aggregator container (consumer + processor +
-producer wiring, Dockerfile, integration with the lib compose
-stack) is a 3–6 hour lift — outside the ≤2h fix-on-the-spot bound.
+For every correlation key:
+1. `producer-A.send()` writes a real `OndeEvent` to chain-A.
+2. `processor.onInputEvent("chain-A", a)` fires
+   `aggregation.partial(waiting_for=[chain-B])` on chain-output.
+3. `producer-B.send()` writes a real `OndeEvent` to chain-B.
+4. `processor.onInputEvent("chain-B", b)` fires
+   `aggregation.partial(waiting_for=[])` AND the aggregated output
+   event — both on chain-output, partial-before-output per D44.8.
 
-This is **finding F-E2E-2** (logged in `findings.md` under LAUNCH.05).
-Resolution: ship a runnable `onde-aggregator-cli` JAR + Docker image
-as a v0.1.x roadmap item driven by the first pilot customer that
-needs aggregation. Until then, the SDK-level integration tests in
-`onde-sdk-java-pro/src/test/java/.../aggregation/` are the canonical
-proof of correctness.
+100 correlation windows × (2 partials + 1 aggregated) = 300 events on
+chain-output, in a single linear chain.
 
-Reduced scenario 03 invokes the existing
-`AggregationPartialEmissionTest` (4 test methods covering F-18
-invariants) as the validation surface. The test exercises:
+## Two test classes invoked
 
-- `AggregationProducerProcessor` with real `EventProducer` +
-  `ProducerContext` (no mocking; on-disk Chronicle Queue store)
-- Real `AggregationPartialCodec` encoding the lifecycle payload
-- Real `DefaultPartialAggregationEmitter` writing
-  `aggregation.partial` events into the chain
-- Replay through `AggregationProducerProcessor.recover()` —
-  D44.9 byte-determinism
+1. **`AggregationRuntimeE2ETest`** *(new, LAUNCH.05 fix-on-the-spot
+   re-attempt)* — the pipeline-shape harness above. Single test
+   method: `aggregatorInPipelineShape`. Verifies:
+   - chain integrity across the full mixed stream (300 events)
+   - 200 `aggregation.partial` events (schema-hash match)
+   - 100 aggregated data events (non-partial schema-hash)
+2. **`AggregationPartialEmissionTest`** *(pre-existing, F-18 closure
+   unit-level tests)* — kept on the scenario so the F-18 invariants
+   (per-checkpoint emission, completion ordering, D44.9 replay
+   byte-determinism, D44.8 store-then-emit ordering) are re-checked
+   alongside the harness. 4 test methods.
 
-It does NOT exercise: Kafka roundtrip, Witness archival of the
-aggregator output, `.owp` verification of the aggregated chain. Those
-land with the v0.1.x aggregator image.
+## Why the initial LAUNCH.05 run reduced scope (resolved)
 
-## Steps
+The first pass invoked only the unit-level
+`AggregationPartialEmissionTest` and called it scenario 03. That was
+not a pipeline exercise — it was a re-run of F-18's unit tests, which
+verify the SDK contract without exercising upstream producer chains.
 
-1. `cd onde-sdk-java-pro`
-2. `mvn -B -ntp -Dtest=AggregationPartialEmissionTest test`
-3. Confirm BUILD SUCCESS + 4 tests passed.
+**Finding F-E2E-2** flagged that gap. Re-attempting with the harness
+above closes it: real `ProducerContext`s, real `EventProducer.send()`,
+real Chronicle Queue persistence, real `DefaultPartialAggregationEmitter`
+writing through the production `LifecycleEmitterFn` seam. The Kafka
+roundtrip + Witness archival of the aggregator's output remains the
+v0.1.x `onde-aggregator-cli` deliverable — that scope reduction is
+defensible (matches the v0.1.0 release shape: aggregation is a
+library, not a standalone container).
 
 ## Success criteria
 
 | Check | Acceptance |
 |---|---|
 | Maven build | BUILD SUCCESS |
-| Test methods passed | 4 / 4 |
-| `aggregation.partial` events emitted on checkpoint | per test 1 |
-| Final partial before aggregated output | per test 2 |
-| Partial state cleared post-emission | per test 2 |
-| Replay byte-identical (D44.9) | per test 3 |
+| `AggregationRuntimeE2ETest.aggregatorInPipelineShape` | PASS |
+| `AggregationPartialEmissionTest.*` (4 methods) | all PASS |
+| Total test methods | 5 / 5 |
+| Chain integrity on aggregator output | every event's `parentHash` linked correctly |
+| Partial event count | 200 (2 per window × 100 windows) |
+| Aggregated event count | 100 |
 
 ## Run
 
