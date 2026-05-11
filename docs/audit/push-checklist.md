@@ -36,8 +36,9 @@ Before pushing anything, confirm each of these holds:
 - [ ] No `@Disabled` test annotations remaining post-F-16 closure
 - [ ] Cross-impl harness 28/28 three-way agreement
       (`python3 onde-verify-python/tools/run_cross_impl.py`)
-- [ ] Spec at v3.1.3 (filename `docs/onde_technical_spec_v3.0.md` preserved
-      per 09.12 v2; document version header reads v3.1.3 post-09.07.1.2)
+- [ ] Spec at v3.0 (filename `docs/onde_technical_spec_v3.0.md`; document
+      version header reads v3.0; post-v3.0 architectural additions absorbed
+      in place with chronological decision history in Appendix D)
 - [ ] OWP_SPECIFICATION at v1.1.2 (no bump — D50.7-D50.12 are internal
       wiring; OWP wire format unchanged)
 
@@ -140,7 +141,7 @@ After all 11 pushes complete:
 
 These are the next steps in the launch sequence, separate from this checklist:
 
-- **Spec tag promotion** (`v3.1.2` git tag in onde meta-repo) — gated on this
+- **Spec tag promotion** (`v3.0` git tag in onde meta-repo) — gated on this
   checklist's completion plus 07.01 RC1 dry-run, performed in a later
   operation
 - **Maven Central publication** — handled by 07.01 (Sonatype RC1 dry-run +
