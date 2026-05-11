@@ -1,11 +1,17 @@
 # Stage B Completion Summary
 
 **Compiled:** 2026-05-11
+**Last refreshed:** 2026-05-11 (LAUNCH.04 Phase 5)
 **Per:** `docs/MANUAL_ACTIONS.md` §17 (Stages A–F)
 
-Stage B closed on the Claude-Code-task side. This document is the
-single-page index of what landed where, what the operator still owns,
-and where to look in the codebase for each piece.
+Stage B is **CLOSED** on the Claude-Code-task side. This document is
+the single-page resumption reference: what landed where, what the
+operator still owns, and where to look in the codebase for each piece.
+
+Companion docs:
+- `docs/MANUAL_ACTIONS.md` — section-by-section operator playbook
+- `docs/audit/push-checklist.md` — Stage B closeout push sequence
+- `docs/pre-launch-checklist.md` — go/no-go gates per stage
 
 ---
 
@@ -14,19 +20,36 @@ and where to look in the codebase for each piece.
 | Stage B item | Status | Location | Commit(s) |
 |---|---|---|---|
 | §7 issuer CLI — env-var mode | DONE | `onde/tools/license-issuer/issue-license.py` (`_resolve_private_key()`) | `onde@c664cb4` |
-| §7 issuer GitHub Actions workflow | DONE | `onde-license-issuer/.github/workflows/issue-license.yml` (sibling repo, not yet pushed — operator creates `aryamind-tech/onde-license-issuer`) | local-only |
+| §7 issuer GitHub Actions workflow | DONE (local-only) | `onde-license-issuer/.github/workflows/issue-license.yml` (sibling staging tree; operator runs `git init` + `gh repo create --source=. --private --push`) | local-only |
 | §7 production license public key bundled | DONE | `onde-witness/witness-server/src/main/resources/license/license-public-key.pem` + mirror in `onde-store/store-server/...` (RSA-4096, SHA-256 `445ebe2e11ae2c4f148ea1c88f8fc44850c03841657e79f1c5373e57665ed27a`) | `onde-witness@db4fd32`, `onde-store@ab34e16` |
-| §7 LicenseVerifier docstring refresh + bundled-PEM shape test | DONE | `LicenseVerifier.java` + `LicenseVerifierTest.bundledPublicKeyParsesCleanly()` in both repos | `onde-witness@72234c8`, `onde-store@c18d5f7` |
+| §7 LicenseVerifier docstring refresh + bundled-PEM shape test | DONE | `LicenseVerifier.java` + `LicenseVerifierTest.bundledPublicKeyParsesCleanly()` in both repos | `onde-witness@72234c8` + `c404cf4` (spotless), `onde-store@c18d5f7` + `e8e663c` (spotless) |
 | §8.1 keyless cosign | DONE | `build-witness.yml:175-215` + `build-store.yml:127-186` — `cosign sign-blob --yes` keyless via GitHub OIDC + Fulcio + Rekor | `onde-witness@497d310`, `onde-store@42df2dc` |
 | §8.3 delivery-package fingerprint substitution | DONE | `onde-witness/docs/delivery-package/cli/README.md` + mirror in `onde-store/`; `aryamind-release-key.asc` shipped in both delivery dirs | `onde-witness@85e38b4`, `onde-store@964f774` |
 | §8.4 R2 release storage workflows | DONE (gated `push_to_r2=false` until R2 secrets bound) | `build-witness.yml` + `build-store.yml` — `aws-actions/configure-aws-credentials@v4` + `aws s3 cp` against R2 S3-compatible endpoint | `onde-witness@1db134b`, `onde-store@415c3a9` |
 | §8.5 same-org GHCR strategy | DONE | `build-witness.yml` + `build-store.yml` — push target `ghcr.io/aryamind-tech/...` (was `aryamind-private/...`) | `onde-witness@1db134b`, `onde-store@415c3a9` |
-| §9 telemetry receiver scaffold | DONE (ready for `wrangler deploy`) | `onde/tools/telemetry-receiver/{src/worker.js, schema.sql, wrangler.toml, README.md}` — Cloudflare Worker + D1 + basic-auth admin dashboard | `onde@<see §9 commit>` |
-| §12 pilot-inquiry form backend | DONE (ready for SENDGRID_API_KEY binding) | `onde/site/functions/pilot-inquiry.js` — Cloudflare Pages Function, honeypot, SendGrid forwarder | `onde@794e50b` |
+| §9 telemetry receiver scaffold | DONE (ready for `wrangler deploy`) | `onde/tools/telemetry-receiver/{src/worker.js, schema.sql, wrangler.toml, README.md}` — Cloudflare Worker + D1 + basic-auth admin dashboard | `onde@10ff760` |
+| §12 pilot-inquiry form backend | DONE (ready for `SENDGRID_API_KEY` binding) | `onde/site/functions/pilot-inquiry.js` — Cloudflare Pages Function, honeypot, SendGrid forwarder | `onde@794e50b` |
 | §6 Maven Central deploy workflow | DONE | `maven-central-deploy.yml` in `onde-protocol` + `onde-sdk-java` + `onde-verify` — `workflow_dispatch` with version + dry_run inputs, sibling to existing tag-triggered `release.yml` | `onde-protocol@bc4f0e5`, `onde-sdk-java@4343fa7`, `onde-verify@cebd0cb` |
+| §6 **Sonatype Central Portal migration** (LAUNCH.04) | DONE | OSSRH sunset 2025-06-30 — pom.xml + both workflows migrated to `central-publishing-maven-plugin 0.10.0`, `server-id: central`, secret names `OSSRH_TOKEN_USER` / `OSSRH_TOKEN_PASSWORD`. `mvn -P release validate` → BUILD SUCCESS on all 3 publishers. | `onde-protocol@4fa0ee2`, `onde-sdk-java@7594349`, `onde-verify@7d37e45` |
 | §5 no-network deploy gate | DONE | `onde-verify-wasm/tests/web/no-network.test.js` — Playwright + Chromium request interception, wired into `deploy-verify-site.yml` | `onde-verify-wasm@51b680b` |
 | Stage B documentation drift sweep | DONE | `onde-witness/docs/customer-onboarding/image-access.md` + `docs/test-plans/k8s-rancher/README.md` updated for new GHCR target; `onde-verify-wasm/web/index.html` spec footer v3.1.1 → v3.0 | `onde-witness@350aa5a`, `onde-verify-wasm@aa62575` |
-| MANUAL_ACTIONS.md §6/§5/§8/§9/§12/§17 rewrites | DONE | `onde/docs/MANUAL_ACTIONS.md` | `onde@ee10626`, `5e6fbbd`, `9d08bad`, `<§9 commit>`, `794e50b`, `d05327d` |
+| MANUAL_ACTIONS.md rewrites | DONE | `onde/docs/MANUAL_ACTIONS.md` §5/§6/§8/§9/§12/§17 + LAUNCH.04 §0/§1/§2/§3/§7/§8.2 accuracy sweep | `onde@ee10626, 5e6fbbd, 9d08bad, 10ff760, 794e50b, d05327d, 63c56b9, 0c2305e` |
+| push-checklist Stage B closeout section | DONE | `onde/docs/audit/push-checklist.md` — per-repo push order + pre-/post-push verification | `onde@874161e` |
+| pre-launch-checklist Stage C/D gates | DONE | `onde/docs/pre-launch-checklist.md` — §6.0 K8s + perf + Pages deploy gates, §12 E&O insurance, §18 split into Stage A/B/operator queues | `onde@98d950e` |
+
+**Local-verify status (LAUNCH.04 Phase 2, 2026-05-11):**
+
+| Repo | `mvn -B -ntp verify` | Notes |
+|---|---|---|
+| `onde-protocol` | BUILD SUCCESS (7.1s) | spotless + checkstyle clean |
+| `onde-sdk-java` | BUILD SUCCESS (3.5s) | spotless + checkstyle clean |
+| `onde-verify` | BUILD SUCCESS (8.8s) | spotless + checkstyle clean |
+| `onde-witness` | BUILD SUCCESS (11.5s, 4 modules) | spotless reformat applied (commit `c404cf4`) |
+| `onde-store` | BUILD SUCCESS (10.1s, 1 module) | spotless reformat applied (commit `e8e663c`) |
+
+`mvn -P release help:effective-pom` resolves on all 3 publishers
+with `central-publishing-maven-plugin 0.10.0` correctly wired into
+the release profile's deploy phase.
 
 ---
 
@@ -34,10 +57,10 @@ and where to look in the codebase for each piece.
 
 - **§7.1** Aryamind license-issuance RSA-4096 keypair generated locally.
 - **§7.2** Public key handed to assistant for commit to Witness + Store
-  resources.
+  resources (2026-05-11).
 - **§8.2** Release GPG key generated and present in operator keyring
   (`92A0F90DEC2F81A258D257514E31F70388F04EA8` / key id
-  `4E31F70388F04EA8`).
+  `4E31F70388F04EA8`). Keyserver publication remains pending.
 
 ---
 
@@ -48,28 +71,40 @@ cannot prepare further. Each item is gated by an external system
 (GitHub, Cloudflare, Sonatype, SendGrid, GPG keyservers, customer-
 facing channels).
 
+### Push (gates Stage C)
+- Push the 26 Stage B closeout commits across 7 repos per
+  `docs/audit/push-checklist.md` § "Stage B closeout push"
+  (`onde-protocol` → `onde-sdk-java` → `onde-verify` →
+  `onde-verify-wasm` → `onde-witness` → `onde-store` → `onde` meta).
+
 ### Account-side
 - Create `aryamind-tech/onde-license-issuer` private repo and push
   the staged tree at `/home/othman/projects/onde-license-issuer/`.
-- Bind `LICENSE_PRIVATE_KEY` + `ONDE_CROSS_REPO_PAT` secrets on that
-  repo, then shred the local private-key copy.
-- Sonatype OSSRH account for `ma.aryamind.onde` namespace
-  (Maven Central, Stage C / §6).
+- **Sonatype Central Portal** account (not OSSRH — sunset 2025-06-30)
+  for `ma.aryamind.onde` namespace. Sign in at
+  `https://central.sonatype.com/` with the existing OSSRH credentials
+  if any (Sonatype auto-migrated namespaces); otherwise sign up +
+  verify the namespace via DNS-TXT or GitHub-account flow.
 - SendGrid account + verified `aryamind.ma` sender domain (§12).
-- Cloudflare R2 bucket `aryamind-onde-releases` (§8.4).
-- Cloudflare account + DNS for `verify.aryamind.ma` (§5) and
-  `telemetry.aryamind.ma` (§9).
+- Cloudflare R2 bucket `aryamind-onde-releases` with object versioning
+  + indefinite retention (§8.4).
+- Cloudflare account + DNS for `verify.aryamind.ma` (§5) +
+  `telemetry.aryamind.ma` (§9) + apex marketing domain (§12).
+- Dedicated `aryamind-publisher` GitHub bot account for `GHCR_PAT`
+  (§8.5).
 
 ### Secret-binding
-- `OSSRH_USERNAME` + `OSSRH_TOKEN` + `GPG_PRIVATE_KEY` + `GPG_PASSPHRASE`
-  on the 3 Maven publisher repos (§6).
+- `OSSRH_TOKEN_USER` + `OSSRH_TOKEN_PASSWORD` + `GPG_PRIVATE_KEY` +
+  `GPG_PASSPHRASE` on the 3 Maven publisher repos (§6).
+- `LICENSE_PRIVATE_KEY` + `ONDE_CROSS_REPO_PAT` on
+  `onde-license-issuer` (§7).
 - `R2_ACCESS_KEY_ID` + `R2_SECRET_ACCESS_KEY` + `R2_ACCOUNT_ID` on
   `onde-witness` + `onde-store` (§8.4).
-- `GHCR_PAT` (dedicated `aryamind-publisher` bot account) on
-  `onde-witness` + `onde-store` (§8.5).
+- `GHCR_PAT` on `onde-witness` + `onde-store` (§8.5).
 - `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` on
   `onde-verify-wasm` (§5).
-- `SENDGRID_API_KEY` on the Pages project for `site/` (§12).
+- `SENDGRID_API_KEY` (+ optional `PILOT_INQUIRY_TO` /
+  `PILOT_INQUIRY_FROM`) on the Pages project for `site/` (§12).
 - `ADMIN_PASSWORD` on the telemetry Worker (§9, via
   `wrangler secret put`).
 
@@ -77,30 +112,67 @@ facing channels).
 - `gpg --send-keys 4E31F70388F04EA8` to `keys.openpgp.org` and
   `keyserver.ubuntu.com` (§8.2).
 - `wrangler deploy` for the telemetry Worker (§9).
-- First Cloudflare Pages deploy for `site/` + `onde-verify-wasm/web/`.
-- RC1 dry-run of `maven-central-deploy.yml` on the 3 publishers
-  (`dry_run=true`, then DROP the staging) — Stage C §6.
+- First Cloudflare Pages deploy for `site/` + `onde-verify-wasm/web/`
+  (the workflow runs on push to main once the secrets are bound).
+- Shred local copy of `license-issuer-private.pem` once the
+  `LICENSE_PRIVATE_KEY` secret on `onde-license-issuer` is verified
+  working end-to-end (§7 step 4).
 
-### Validation (Stage C — gates GA)
-- §10 K8s integration test plan execution on Rancher Desktop.
-- §11 performance benchmarks on representative cloud hardware.
+### Validation (Stage C — gates Stage E GA)
+- §10 K8s integration test plan execution on Rancher Desktop +
+  CI green via `kind`.
+- §11 JMH microbenchmarks + component + E2E benchmarks on
+  representative cloud hardware; `microbench.json` baseline
+  committed for the regression CI workflow.
+- §6 RC1 dry-run via `maven-central-deploy.yml` on the 3 publishers
+  (`dry_run=true`, then DROP the deployment in the Central Portal UI).
 
-### Customer-facing (Stage D)
-- §13 legal review of contract templates; E&O insurance procurement;
-  first warm-network outreach.
+### Customer-facing (Stage D — parallel to Stage C)
+- Marketing site Phase 1 launch (after `site/` + `verify-wasm`
+  Pages deploys land).
+- §13 commercial license agreement legal review.
+- §13 E&O insurance procurement.
+- §13 first warm-network outreach.
 
 ### GA (Stage E — IRREVERSIBLE)
-- §6 Maven Central 0.1.0 promotion (manual click in Sonatype UI after
-  staging via `maven-central-deploy.yml`).
+- §6 Maven Central 0.1.0 Publish for `onde-protocol` +
+  `onde-sdk-java-core` + `onde-verify` (manual click in Central
+  Portal UI after RC1 dry-run + Stage C green).
+- §3 cut + push `spec-v3.0` git tag.
+- §13 launch announcement (LinkedIn FR + EN, HN Show, Lobste.rs).
+
+### Stage F first pilot
+- §7 step 6 first license issuance via `onde-license-issuer` workflow.
+- §8 Channel A or Channel B image delivery dry-run with synthetic
+  customer.
+- §14 TSA per-pilot configuration.
+
+---
+
+## What Claude Code can still do
+
+**Nothing planned.** The audit cycle is closed; the infrastructure
+is staged; the next surface of code/config work appears only when:
+
+- A Stage C validation surfaces friction (e.g., K8s manifest needs a
+  config tweak; perf benchmark reveals a regression; RC1 dry-run
+  fails at the Central Portal validation step).
+- A customer pilot surfaces a deployment / runbook / observability
+  gap that the playbook didn't anticipate.
+- A v0.1.x roadmap item lands (Merkle checkpointing per F-7, telemetry
+  heartbeat scheduling per §9 v0.1.x roadmap, etc.).
+
+Until then, Claude's role transitions to **on-demand support during
+operator stages** — not executing planned phases.
 
 ---
 
 ## Closing note
 
-Stage B is complete on the Claude-Code-task side. The remaining
+Stage B is **CLOSED** on the Claude-Code-task side. The remaining
 items are infrastructure / business work that does not block further
-Claude Code phases. Stage C is gated on the operator's account
-setup work above; once Sonatype OSSRH + Cloudflare R2 + Cloudflare
-Pages secrets are bound, the RC1 dry-run can run end-to-end and the
-validation phases (K8s + perf) can execute in parallel with Stage D
-customer outreach.
+Claude Code phases. Stage C is gated on the operator's account setup
+work (Sonatype Central Portal + Cloudflare R2 + Cloudflare Pages +
+SendGrid + GHCR bot); once those secrets are bound, the RC1 dry-run
+runs end-to-end and the validation phases (K8s + perf) can execute
+in parallel with Stage D customer outreach.
