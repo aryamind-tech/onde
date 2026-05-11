@@ -703,12 +703,36 @@ parallel unless noted.
 
 ### Stage B — Infrastructure (parallelizable, after Stage A)
 
-5. **§7** — License key infrastructure (Aryamind license-issuance
-   keypair + license-public-key PEM replacement in Witness + Store
-   resources).
-6. **§8** — Private container delivery (cosign keypair, GPG release
-   key, S3 release storage, private GHCR org). Channel A + B per D55.
-7. **§9** — Telemetry endpoint provisioning.
+Stage B is **code-side complete** as of 2026-05-11 (see also
+`docs/audit/stage-b-completion.md`). Operator-bound items below.
+
+5. **§7** — License key infrastructure: keypair generated, public key
+   committed to Witness + Store, issuer CLI + onde-license-issuer
+   workflow code-complete. Operator-bound: create the
+   `aryamind-tech/onde-license-issuer` repo, bind `LICENSE_PRIVATE_KEY`
+   + `ONDE_CROSS_REPO_PAT` secrets, shred local key copy.
+6. **§8** — Private container delivery:
+   - §8.1 **NOT NEEDED** — keyless cosign / Sigstore (no key material).
+   - §8.2 **CODE-COMPLETE** — release GPG key
+     `4E31F70388F04EA8` already in operator keyring. Operator-bound:
+     publish to keys.openpgp.org + keyserver.ubuntu.com via
+     `gpg --send-keys`.
+   - §8.3 **COMPLETE** — real fingerprint substituted in delivery
+     package templates; public key ships at `aryamind-release-key.asc`
+     in both Witness and Store delivery directories.
+   - §8.4 **READY TO DEPLOY** — Cloudflare R2 (not S3, per cost
+     decision). Workflows include the `push_to_r2` opt-in step.
+     Operator-bound: create R2 bucket `aryamind-onde-releases`, bind
+     `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_ACCOUNT_ID`.
+   - §8.5 **SIMPLIFIED** — same `aryamind-tech` org with packages-
+     default-private, no separate `aryamind-private` org. Build
+     workflows push to `ghcr.io/aryamind-tech/{witness,store}`.
+     Operator-bound: bind `GHCR_PAT` for an `aryamind-publisher` bot
+     account; per-customer access via Collaborator-with-read:packages.
+7. **§9** — Telemetry receiver: **READY TO DEPLOY**. Cloudflare
+   Worker + D1 schema + admin dashboard at
+   `onde/tools/telemetry-receiver/`. Operator-bound: `wrangler deploy`
+   per the receiver's README + bind `ADMIN_PASSWORD`.
 
 ### Stage C — Validation (gates Stage E)
 
@@ -725,9 +749,13 @@ parallel unless noted.
 ### Stage D — Customer-facing readiness
 
 12. **§12** — Marketing site deployment (Phase 1 minimal first; Phase 2
-    after Stage E green).
+    after Stage E green). Pilot inquiry form **backend is code-
+    complete** (`site/functions/pilot-inquiry.js` Cloudflare Pages
+    Function); operator-bound: bind `SENDGRID_API_KEY` on the Pages
+    project and verify the `aryamind.ma` sender domain on SendGrid.
 13. **§13** — Customer onboarding kickoff: legal review of contract
     templates, E&O insurance, first warm-network outreach.
+    **Operator-only** — no code-side preparation possible.
 
 ### Stage E — GA RELEASE (irreversible)
 
