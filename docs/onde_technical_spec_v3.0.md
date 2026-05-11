@@ -1,21 +1,14 @@
 # Onde — Technical Specification
 
-**Document version:** v3.1.6  
+**Document version:** v3.0  
 **Date:** 2026-05-11  
 **Acronym:** Open Notarization for Distributed Events  
-**Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3 and the
-v3.0 / v3.0.x point series. Tagging of v3.1.0 is gated on the 09.07 alignment audit
-closure plus the additional validation gate items per existing methodology; 09.12 v2
-prepares the spec for tagging and the tag itself is a later operation.  
+**Status:** Canonical specification for the v0.1.0 launch wave. Supersedes v2.3.
+Post-v3.0 architectural additions (D43–D55, D-CC, D-WASM) are absorbed into this
+document in place; the chronological decision history is in Appendix D.  
 **License:** CC-BY-4.0 (prose) + Apache 2.0 (code samples)  
-**Authoritative URL:** `https://aryamind.ma/onde/spec/v3.1` (post-launch); pre-launch, this
+**Authoritative URL:** `https://aryamind.ma/onde/spec/v3.0` (post-launch); pre-launch, this
 file in the `onde` meta-repo is canonical.
-
-**Filename note (v3.1.0).** The file is named `onde_technical_spec_v3.0.md` for
-historical continuity. The v3.0 → v3.1 bump in 09.12 v2 deliberately keeps the filename
-unchanged to avoid breaking external links and stale cross-references in adjacent docs;
-the document version inside the file is the source of truth. A future major-version bump
-(v4.x) will be the right time to rename the file.
 
 ---
 
@@ -109,118 +102,15 @@ by any v2.3 or v2.4 writer (per the spec compatibility commitment, `STRATEGY_DEC
 taxonomy, locked license model, distribution rules, dual payload mode incorporation,
 canonical-encoding clarification), not any behaviour change.
 
-The v3.0.1 patch increment (2026-05-09) adds the Native Mode multi-segment Merkle protocol
-(D43) without breaking pre-existing single-segment `.owp` files (per D43.5 byte-identity
-commitment). The v3.0.2 patch increment (2026-05-09) ships the aggregation runtime (D44 /
-prompt 09.08): `ReorderBuffer` interface + `CaffeineReorderBuffer` impl, `DeduplicationIndex`
-interface with Store-backed and Embedded impls, `AggregationPartial` lifecycle event,
-`Ordering.CAUSAL` / `Ordering.AGGREGATION` consumer runtimes. Closes the v0.1.0 §13.9
-deferral.
-
-The v3.0.9 patch increment (2026-05-10) adds RFC 3161 external time anchoring (D50 / prompt
-09.14): the `external.time-anchor` lifecycle event type, `Rfc3161AnchorVerifier` in
-`onde-verify`, periodic anchor scheduler in Store, and the `onde anchor` CLI commands.
-Anchoring is **opt-in** via configuration; chains without anchoring remain byte-identical to
-v3.0.8. Witness-side anchoring scaffolding shipped with 09.14 was removed in v3.1.5 (F-19,
-prompt 09.07.6) — the v0.1.0 OWP file format has no per-leaf `schema_hash` field, so anchor
-leaves cannot be discovered by the verifier from a witness file; re-introduction is scheduled
-with a witness OWP format bump (post-MVP, customer-driven).
-
-The v3.0.10 patch increment (2026-05-10) adds enumeration-based proofs of non-existence
-(D51 / prompt 09.15): the `io.onde.verify.nonexistence` package in `onde-verify`
-(`NonExistencePredicate` sealed language with five primitives + And/Or composition;
-`NonExistenceProver`; `NonExistenceProof` result record), and the `onde non-existence
-verify` CLI command in `onde-cli`. The on-disk wire format is unchanged — the prover
-operates on an `Iterable<OndeEvent>` the caller supplies alongside the `.owp` envelope.
-Documented honestly as enumeration-based; cryptographic non-membership (sparse Merkle,
-accumulators) is deferred to v0.2.0. See §7.8.
-
-The v3.0.11 patch increment (2026-05-10) adds opt-in PKCS#11 hardware-backed signing
-(D52 / prompt 09.16): the `io.onde.sdk.pkcs11.Pkcs11EventSigner` and
-`Pkcs11KeyGenerator` primitives in `onde-sdk-java-core`, identity-loader integration in
-the Witness and Store servers, the `onde key gen / info --pkcs11` CLI subcommands, and
-matching configuration shape across the Spring Boot starter, Witness, and Store. Software
-signing remains the v0.1.0 default; hardware-backed is a configuration switch. Signature
-bytes are byte-identical between the software and hardware paths so verifiers (Java,
-Python, Rust, WASM) need no D52-specific code — D-CC cross-impl conformance is
-unaffected. See §3.6, §6.5.
-
-The v3.1.2 patch increment (2026-05-10) adds Witness-side resilience hardening (D54 /
-prompt 09.05 Witness-narrowed): Resilience4j retry plus per-attempt timeout decorators
-around the `EventSource.start` poll loop and the `ProofWriter.write` write path; an
-optional `resilience:` block in the Witness YAML config; a `WitnessMetrics` SPI with a
-Micrometer-backed implementation; and five new operational counters
-(`onde_witness_kafka_poll_retries_total`, `onde_witness_kafka_poll_failures_total`,
-`onde_witness_s3_write_retries_total`, `onde_witness_s3_write_failures_total`,
-`onde_witness_s3_write_timeouts_total`). Wire format is unchanged.
-
-The SDK-side resilience scope originally deferred under D54.5 closes in 2026-05-09
-under D54.7 (prompt 09.07.3) as a documented no-op: the SDK does not ship a gRPC
-client in v0.1.0 (no `OndeClient`, no `ManagedChannel`, no protobuf stub), so there
-is no gRPC call site to wrap. Integration with `onde-store` is in-process via
-`ProducerContext` and chain heads persist through the embedded RocksDB
-`EmbeddedChainHeadStore`. A forward-compatible resilience kit ships under
-`io.onde.sdk.pro.resilience` (`DefaultGrpcResilienceConfig`,
-`RetryableSinkClassifier`, `ResilientEventSink`) that customers can opt into when
-they wire a remote `EventSink` (gRPC, HTTP, Kafka, …) in v0.1.x. `OndeMetrics`
-(D47.6) gains `recordSinkRetry` / `recordSinkTimeout` /
-`recordSinkCircuitBreakerTransition` so the Spring Boot starter's Micrometer wrapper
-re-exposes operator metrics under the names specified in the original prompt 09.05
-SDK surface (`onde_sdk_grpc_retries_total`, `onde_sdk_grpc_circuit_breaker_state`,
-`onde_sdk_grpc_timeouts_total`). See `SPEC_DECISIONS.md` D54.7 / D54.8 / D54.9 for
-the rationale; this paragraph is a documentation update only — no version bump
-because the wire format and the default in-process integration path remain
-unchanged.
-
-The v3.1.3 patch increment (2026-05-10) closes finding F-17 by shipping the production
-default wire-up of D50 external time anchoring on the Store side (D50.7 — D50.12, prompt
-09.07.1.2). `OndeNodeServer.start(...)` now constructs a
-`DefaultStoreChainHeadProvider` over the hosted producer, an
-`HttpStoreTsaClient` that POSTs the RFC 3161 `TimeStampReq` to the configured
-TSA, and a `DefaultStoreAnchorEmitter` that builds the anchor payload via
-`ExternalTimeAnchorCodec.encode(...)` and appends it through the new
-`ProducerContext.writeLifecycleEvent(payload, schemaHash)` API so the resulting
-event lands as an ordinary chain leaf carrying
-`LifecycleSchemaHashes.EXTERNAL_TIME_ANCHOR`. `OndeNodeServerConfig.Builder`
-defaults `timeAnchoring` to enabled with FreeTSA primary + DigiCert fallback at
-24h cadence (D50.8); operators dial the cadence, swap the TSA list, or disable
-anchoring entirely via `.timeAnchoring(...)`. An operator-facing stderr notice
-fires at startup when the bundled defaults are active and stays silent when the
-operator wired a custom TSA list (D50.10). The matching bundled TSA roots in
-`onde-verify`'s `TsaTrustStore.defaultBundledRoots()` were already shipped in the
-v3.0.9 cut (D50.5) and form the production verification surface for D50.8 anchors
-(D50.11). Tests use an in-process `MockTsaServer` (BC TSP token generation behind
-a JDK `HttpServer` on 127.0.0.1) — no test reaches a real TSA endpoint (D50.9).
-Wire format is unchanged: anchors continue to be ordinary chain leaves with the
-same `external.time-anchor` schema hash and the same byte-canonical
-`ExternalTimeAnchor` payload that v3.0.9 verifiers already accept; cross-impl
-conformance vectors at `onde-verify-python/tests/fixtures/anchor-vectors.json`
-remain green. The Phase 9 broader-codec re-audit run as part of this prompt
-(D50.12) confirmed every other lifecycle codec in `onde-protocol` already has a
-production caller EXCEPT `AggregationPartialCodec`, which is logged as a new
-deferred follow-up (F-18) and is NOT in scope for this patch.
-
-The v3.1.4 patch increment (2026-05-10) closes finding F-18 by shipping the production
-default wire-up of `aggregation.partial` lifecycle emission on the SDK side (D44.8 +
-D44.9, prompt 09.07.1.3). `AggregationProducerProcessor` now fires the new
-`PartialAggregationEmitter` SPI after every persisted checkpoint and once per
-`recover()` replay, with the production default `DefaultPartialAggregationEmitter`
-encoding via `AggregationPartialCodec` and writing through
-`OndeRuntime.emitLifecycle(...)` (the same seam shipped in 09.07.1.1 for the F-16
-closures). Two ordering rules are normative: D44.8 — checkpoint-then-emit
-(emit failures log/meter and continue; the checkpoint is the durable source of truth);
-and D44.9 — replay byte-determinism (a restart that re-emits via `recover()` produces
-a byte-identical `AggregationPartial` proto payload, anchored on the new
-`PartialState.foldedInputHashes()` accessor supplying a deterministic `received_hash`).
-The on-disk RocksDB checkpoint format (D44.5) is unchanged at format version 1; the
-new accessor is derived in-memory from the already-encoded full `OndeEvent` per slot.
-The `Builder.partialEmitter(...)` opt-in defaults to `PartialAggregationEmitter.noop()`
-for backward compat with pre-09.07.1.3 call sites that don't wire a lifecycle chain.
-`AggregationPartialEmissionTest` ships four new tests (one per scenario above plus the
-3-input checkpoint cardinality test); existing 153 SDK pro tests stay green; no
-cross-impl harness fixture refresh required because the wire format of existing events
-is unchanged. Phase 6 broader-codec re-audit run as part of this prompt confirmed every
-lifecycle codec in `onde-protocol` now has at least one production caller.
+Post-v3.0 architectural additions absorbed into this document — multi-segment Merkle
+(D43), aggregation runtime (D44), embedded query index (D45), node-to-node mTLS (D46),
+annotation runtime (D47), three-way verifier conformance (D-CC, D-WASM), multi-party
+signing (D49), external time anchoring (D50), enumeration-based non-existence proofs
+(D51), PKCS#11 hardware-backed signing (D52), evidence summary presentation (D53),
+resilience patterns (D54), and `onde-cli` distribution channels (D55) — are wire-format
+compatible with the v3.0 baseline and are documented inline in §3–§10 as appropriate.
+The chronological decision history (with prompt-level evidence pointers) is in
+Appendix D and `docs/SPEC_DECISIONS.md`.
 
 Per-module API stability commitments are summarised in §11. The full versioning policy is at
 `docs/VERSIONING.md`.
@@ -315,16 +205,16 @@ Every Onde event is an instance of the `OndeEvent` record:
 | `payload`                  | bytes    | variable   | Application bytes (inline) or canonical `ContentRef` (§5).  |
 | `producer_signature`       | bytes    | variable   | DER-encoded ECDSA-P256 signature over the preimage (§3.4).  |
 | `intended_after`           | bytes[]  | N × 32     | Optional causal references to predecessor event hashes.     |
-| `multi_party_mode`         | enum     | 1          | Optional (D49.1, v3.0.8). 0=NONE, 1=REQUIRED_ALL, 2=THRESHOLD. Absent on the wire when NONE — D43.5 byte-identity preserved. |
-| `additional_signers`       | bytes[]  | N × 32     | Optional (D49.1, v3.0.8). Co-signer fingerprints. Empty when `multi_party_mode = NONE`. |
-| `signatures`               | bytes[]  | variable   | Optional (D49.4, v3.0.8). Parallel-indexed signature list for multi-party events. For single-party events this is `[producer_signature]` and the wire format remains the v3.0.7 single-signature layout. |
-| `threshold_required`       | uint32   | 4          | Optional (D49.2, v3.0.8). Required signature count when `multi_party_mode = THRESHOLD`. |
+| `multi_party_mode`         | enum     | 1          | Optional (D49.1). 0=NONE, 1=REQUIRED_ALL, 2=THRESHOLD. Absent on the wire when NONE — D43.5 byte-identity preserved. |
+| `additional_signers`       | bytes[]  | N × 32     | Optional (D49.1). Co-signer fingerprints. Empty when `multi_party_mode = NONE`. |
+| `signatures`               | bytes[]  | variable   | Optional (D49.4). Parallel-indexed signature list for multi-party events. For single-party events this is `[producer_signature]` and the wire format remains the single-signature layout. |
+| `threshold_required`       | uint32   | 4          | Optional (D49.2). Required signature count when `multi_party_mode = THRESHOLD`. |
 
 The `hash` field is derived from the others; storage formats (chain on disk, gRPC wire,
 `.owp` payload) carry it explicitly so verifiers can both check the derivation and use it as
 a key.
 
-The four optional multi-party fields (introduced in v3.0.8 per D49) are absent from the wire
+The four optional multi-party fields (introduced per D49 — see Appendix D) are absent from the wire
 form for single-party events (`multi_party_mode = NONE`) — D43.5 byte-identity preserved
 end-to-end. See §3.3 for the preimage extension and §3.4 for the per-mode verification
 semantics.
@@ -399,7 +289,7 @@ is the byte length of the concatenated hashes (i.e., `N × 32`), NOT the count `
 - **No padding, no separators, no length-prefix-of-the-whole.** The preimage is exactly the
   concatenation above with no additional bytes.
 
-#### Multi-party preimage extension (D49.3, v3.0.8)
+#### Multi-party preimage extension (D49.3)
 
 For events that opt into multi-party signing (`multi_party_mode != NONE`), the preimage
 inserts a multi-party block immediately after `producer_key_fingerprint`:
@@ -419,11 +309,11 @@ preimage = parent_hash                                  (32 raw bytes)
         ‖ payload                                       (payload_length raw bytes)
 ```
 
-When `multi_party_mode = NONE` (the default for v3.0.7-style single-party events) the
+When `multi_party_mode = NONE` (the default for single-party events) the
 multi-party block is **omitted entirely** — not encoded as a single zero byte — and the
-preimage is byte-identical to the v3.0.7 §3.3 layout above. **D43.5 byte-identity preserved
-end-to-end:** every existing single-signed event's preimage, hash, and stored bytes are
-unchanged in v3.0.8.
+preimage is byte-identical to the single-party §3.3 layout above. **D43.5 byte-identity
+preserved end-to-end:** every existing single-signed event's preimage, hash, and stored
+bytes are unchanged when D49 multi-party is absent.
 
 The full architectural rationale is in `SPEC_DECISIONS.md` D49.3. The Java reference is
 `io.onde.protocol.chain.HashComputer.preimageMultiParty`; the Python reference is
@@ -559,12 +449,12 @@ The reference signer is `io.onde.sdk.EventSigner` in `onde-sdk-java-core` (§6.1
 in any language MUST produce DER-encoded ECDSA-P256 signatures byte-compatible with this
 reference; the conformance test is "the Java verifier accepts your signature."
 
-#### Multi-party verification semantics (D49.5, v3.0.8)
+#### Multi-party verification semantics (D49.5)
 
 For events with `multi_party_mode != NONE`, the verifier dispatches per the indicator byte:
 
 - `NONE` (0x00) — validate the single `producer_signature` against `producer_key_fingerprint`
-  (the existing v3.0.7 single-party behaviour).
+  (the single-party behaviour).
 - `REQUIRED_ALL` (0x01) — validate ALL signatures in the `signatures` list. Index 0 against
   `producer_key_fingerprint`, index `i+1` against `additional_signers[i]`. List length MUST
   equal `1 + len(additional_signers)`.
@@ -627,11 +517,11 @@ Key rotation is captured as an in-chain lifecycle event (§3.7); the chain itsel
 rotation boundary so historical events remain verifiable with the previous key while new
 events use the rotated key.
 
-#### Hardware-backed key custody (D52, v3.0.11)
+#### Hardware-backed key custody (D52)
 
 The protocol does not constrain WHERE the producer's private key lives — software, TPM, HSM,
 cloud KMS — as long as the signing operation produces a valid DER-encoded ECDSA signature
-under the matching public key. v3.0.11 (D52, prompt 09.16) adds an OPTIONAL PKCS#11 backing
+under the matching public key. D52 adds an OPTIONAL PKCS#11 backing
 to the reference signer so deployments with HSM custody requirements (payments, regulatory
 archives, multi-party custody) can keep the private scalar inside a tamper-resistant
 boundary at all times. The Java reference implementation exposes this via
@@ -648,7 +538,7 @@ type is defined in `onde-protocol` as a proto schema with its own canonical sche
 | Schema       | Schema evolution       | `SchemaEventCodec` registers new schema bytes and binds a schema_hash.        |
 | Tag          | Named checkpoints      | `TagEventCodec` writes `tag.created` (semantic regulatory checkpoints).        |
 | Compromise   | Key compromise         | `KeyCompromiseEventCodec` writes `key.compromised` declarations.                |
-| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration. **SegmentRotation** marks each segment seal and is leaf 0 of the new segment (D43, Q-LE-3). **ExternalTimeAnchor** records an RFC 3161 trusted-timestamp token committing to a chain head (D50.1, v3.0.9). **AggregationPartial** records each in-flight aggregation-window checkpoint emitted by `AggregationProducerProcessor` (D44.5; production wire-up D44.8/D44.9, v3.1.4). |
+| Lifecycle    | Producer state         | Suspend, decommission, key rotation, producer registration / migration. **SegmentRotation** marks each segment seal and is leaf 0 of the new segment (D43, Q-LE-3). **ExternalTimeAnchor** records an RFC 3161 trusted-timestamp token committing to a chain head (D50.1). **AggregationPartial** records each in-flight aggregation-window checkpoint emitted by `AggregationProducerProcessor` (D44.5; production wire-up D44.8/D44.9). |
 | Compound     | Atomic multi-output    | `CompoundEventCodec` packs multiple sub-events under one chain-bound preimage. |
 
 The `schema_hash` for each lifecycle event type is computed once at producer startup as
@@ -690,13 +580,13 @@ breaks every subsequent chain link (Invariant I5). A naïve consumer that valida
 in-payload `merkle_root` (without recomputing the chain hash via `ChainVerifier`) can miss
 a coordinated tampering of leaves + root. **`ChainVerifier` is the source of truth.**
 
-### §3.8 External time anchoring (D50, v3.0.9)
+### §3.8 External time anchoring (D50)
 
 The protocol supports an OPTIONAL externally-attested time-bound primitive: an
 `ExternalTimeAnchor` lifecycle event records an RFC 3161 trusted-timestamp token committing
 to a specific chain head. Anchoring is opt-in at the deployment layer (see §8.4 for the
 Witness configuration surface, §9.5 for the Store one); chains that don't enable it are
-byte-identical to v3.0.8.
+byte-identical to chains without anchoring.
 
 **Event shape (D50.1).** The `ExternalTimeAnchor` proto carries four fields:
 
@@ -993,7 +883,7 @@ Status: shipped in v0.1.0. Originally categorised as proprietary (in `io.onde.st
 and moved to Apache 2.0 in prompt 07.06.2 (2026-05-08) to remove the licensing friction
 that blocked third-party language SDK development.
 
-#### Pkcs11EventSigner (D52, v3.0.11)
+#### Pkcs11EventSigner (D52)
 
 For deployments that need the producer's private key to never leave a tamper-resistant
 boundary (HSM, cloud HSM, SoftHSM2 in development), the open SDK ships
@@ -1001,7 +891,7 @@ boundary (HSM, cloud HSM, SoftHSM2 in development), the open SDK ships
 surface; the key invariant: signature bytes are byte-identical to the software path so
 verifiers (Java, Python, Rust, WASM) need no D52-specific code.
 
-#### MultiPartyEventSigner (D49.6, v3.0.8)
+#### MultiPartyEventSigner (D49.6)
 
 For events that need multiple signers (board approvals, dual-control workflows, M-of-N
 threshold signing), the open SDK provides `io.onde.sdk.multiparty.MultiPartyEventSigner`
@@ -1051,9 +941,9 @@ they do can be reproduced by directly calling `onde-protocol` types.
 
 The annotation surface (`@OndeProducer`, `@OndeConsumer`, `@OndeAggregationProducer`) ships
 in `onde-sdk-java-core` (Apache 2.0, `io.onde.sdk.annotations`). The runtime that interprets
-the annotations ships in `onde-sdk-java-pro` (D44 / v3.0.2 for aggregation; D47 / v3.0.5 for
-the broader producer + consumer runtime). The annotations are NOT mere declarative markers —
-they drive a real runtime (resolves M1 contradiction in pre-09.11 §6.2 prose).
+the annotations ships in `onde-sdk-java-pro` (D44 for aggregation; D47 for the broader
+producer + consumer runtime — see Appendix D). The annotations are NOT mere declarative
+markers — they drive a real runtime (resolves M1 contradiction in pre-09.11 §6.2 prose).
 
 **`@OndeProducer` (D47.1, prompt 09.11).** `OndeRuntime.invokeProducer(producerId, shardId,
 schemaHash, payload)` is the entry point. The runtime's internal `ProducerInvoker` reads the
@@ -1067,7 +957,7 @@ times with `Thread.yield()` between attempts. Phase 8 of 09.11 ships a byte-iden
 that proves the runtime is a thin wrapper over `HashComputer`, never a parallel
 implementation.
 
-**Multi-party `@OndeProducer` (D49.7, v3.0.8).** Methods that require multiple signers
+**Multi-party `@OndeProducer` (D49.7).** Methods that require multiple signers
 declare additional signer aliases via `coSigners` (REQUIRED_ALL) or `thresholdSigners`
 + `thresholdRequired` (THRESHOLD M-of-N):
 
@@ -1111,14 +1001,14 @@ delivery records a checkpoint so consumer position survives restart — and an e
 that emits `consumer.error` lifecycle events when the developer's method throws (Phase 7 of
 09.11; payload schema in `onde-protocol`).
 
-**`@OndeAggregationProducer` (D44.6 / v3.0.2).** Runtime auto-injects `intended_after` from
+**`@OndeAggregationProducer` (D44.6).** Runtime auto-injects `intended_after` from
 the consumed input hashes, derives the deterministic idempotency token via
 `IdempotencyTokenDeriver` (D44.3: SHA-256 over lex-sorted concatenation), and writes the
 output event through the producer's dedup-aware pathway. `DeduplicationIndex` (D44.4) ships
 in two implementations: `StoreBackedDeduplicationIndex` (RocksDB cf_dedup, when connected to
 Onde Store) and `EmbeddedDeduplicationIndex` (standalone embedded RocksDB, SDK-only).
 
-**`aggregation.partial` lifecycle emission (D44.5 + D44.8 + D44.9, v3.1.4 — F-18 closure).**
+**`aggregation.partial` lifecycle emission (D44.5 + D44.8 + D44.9 — F-18 closure).**
 `AggregationProducerProcessor` emits one `aggregation.partial` lifecycle event per
 checkpoint via the `PartialAggregationEmitter` SPI (default
 `DefaultPartialAggregationEmitter` over `OndeRuntime.emitLifecycle(...)`, the same seam
@@ -1156,7 +1046,7 @@ Store-backed (`onde-store`, adapts the existing `cf_heads` and a new `cf_consume
 and embedded (`onde-sdk-java-pro`, RocksDB `OptimisticTransactionDB` per producer/consumer).
 Both `ChainHeadStore` implementations persist the full `ChainHead` triple (hash + producerSeq
 + hlc) so `ProducerInvoker`'s `prev.producerSeq() + 1` advance is monotonic across writes
-(D47.3 amendment in v3.0.6.1, prompt 09.11.1, closing the 09.11 deviation 5 best-effort-zero
+(D47.3 amendment via prompt 09.11.1 — see Appendix D — closing the 09.11 deviation 5 best-effort-zero
 gap). The `cf_heads` CF carries variable-length values: 32 bytes for entries written via the
 legacy `CasStore.compareAndSwap(String, EventHash, EventHash)` path used by the native-server
 `ProducerContext`, and 48 bytes for entries written via `CasStore.compareAndSwapTriple` used
@@ -1165,8 +1055,8 @@ by `StoreBackedChainHeadStore`. Readers tolerate both layouts; legacy entries su
 
 **Discovery (D47.5).** `ReflectiveAnnotationScanner` walks classes at runtime via
 `java.lang.reflect`. Spring Boot 3.x apps install the
-`io.onde:onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised /
-v3.0.6); the starter ships an `OndeAutoConfiguration` plus an `OndeBeanPostProcessor`
+`io.onde:onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised — see
+Appendix D); the starter ships an `OndeAutoConfiguration` plus an `OndeBeanPostProcessor`
 that auto-discovers every annotated bean and registers it through
 `OndeAnnotationRegistrar`. Non-Spring apps wire the registrar directly. GraalVM
 native-image applications can pre-generate a manifest at compile time via the optional
@@ -1194,7 +1084,7 @@ and a signature, it returns `true` iff the signature is valid for the preimage u
 The same `SignatureVerifier` is used by the standalone `onde-verify` library (§7) and by
 Onde Store internally (per the post-D41 internal/public split).
 
-### §6.5 Hardware-backed signing — Pkcs11EventSigner (D52, v3.0.11)
+### §6.5 Hardware-backed signing — Pkcs11EventSigner (D52)
 
 For deployments that require the producer's private scalar to never leave a tamper-resistant
 boundary, the SDK core ships `io.onde.sdk.pkcs11.Pkcs11EventSigner` alongside the software
@@ -1279,7 +1169,7 @@ TPM 2.0 native backing (non-PKCS#11), YubiKey native (non-PKCS#11), and distribu
 threshold HSM signing. PKCS#11 covers the largest-installed-base path; the deferred backings
 add per-platform native code that is out of scope for the launch wave.
 
-Status: shipped in v3.0.11 (D52, prompt 09.16, 2026-05-10).
+Status: shipped under D52 (prompt 09.16, 2026-05-10 — see Appendix D).
 
 ---
 
@@ -1418,7 +1308,7 @@ content (§4.3 level 3).
 A verifier MAY return `PARTIAL` for axes it could not fully verify (e.g., content
 verification when the resolver couldn't reach S3); `FAILED` for any axis it disproved.
 
-**External time-anchor axis (D50.4, v3.0.9).** When the verified chain contains
+**External time-anchor axis (D50.4).** When the verified chain contains
 `ExternalTimeAnchor` lifecycle events, a verifier MUST surface a per-anchor verdict
 alongside the chain-level result. The Java reference implementation uses a per-event
 attribution string of the form `external_time_anchor_invalid` plus a structured
@@ -1431,8 +1321,8 @@ deterministic-output guarantee: the binary chain PASS/FAIL is unchanged, and the
 result is an additional per-event signal in the same report shape used for per-event
 signature verification.
 
-**Evidence-summary output channel (D53.1, v3.1.1).** The structured `VerificationReport`
-remains the developer-facing output. v3.1.1 (D53, prompt 09.17) adds a parallel
+**Evidence-summary output channel (D53.1).** The structured `VerificationReport`
+remains the developer-facing output. D53 (prompt 09.17 — see Appendix D) adds a parallel
 **evidence-summary** projection of the same verification data, intended for non-developer
 audiences (forensic accountants, attorneys, auditors, claim investigators). The summary
 carries the full D53.2 content surface (header with file SHA-256 + verdict, chain of
@@ -1532,7 +1422,7 @@ implementation-correctness escape hatch.
 
 See `SPEC_DECISIONS.md` D-CC1 through D-CC4 for the architectural framing.
 
-### §7.8 Non-existence proofs (D51, v3.0.10)
+### §7.8 Non-existence proofs (D51)
 
 A "proof of non-existence" asserts that NO event in a chain range matches a caller-supplied
 predicate — the kind of evidence regulated customers need to back claims like "we never
@@ -1615,7 +1505,7 @@ See `SPEC_DECISIONS.md` D51.1 through D51.5 for the architectural framing and th
 explicitly-out-of-scope items (cryptographic non-membership, cross-file enumeration, regex
 predicates).
 
-### §7.9 Evidence summary presentation (D53, v3.1.1)
+### §7.9 Evidence summary presentation (D53)
 
 **Numbering note.** §7.6, §7.7, §7.8 were already taken by Python reference verifier,
 cross-implementation conformance harness, and non-existence proofs respectively. The
@@ -1623,7 +1513,7 @@ evidence-summary section is added at §7.9 to avoid renumbering existing cross-r
 A future major-version edit may renumber §7 monotonically.
 
 The verification-result format described in §7.4 (`VerificationReport`) is the canonical
-developer-facing output of the verifier. v3.1.1 (D53, prompt 09.17) adds a parallel
+developer-facing output of the verifier. D53 (prompt 09.17 — see Appendix D) adds a parallel
 **evidence-summary** projection for non-developer audiences — forensic accountants,
 attorneys, claim investigators, internal-audit teams — for whom raw cryptographic
 verdicts and field-attribution strings are insufficient artefacts. This is the layered
@@ -1692,7 +1582,7 @@ content-identical — one source of truth for both formats.
 HSM-backed signing keys lives in the **proprietary** `onde-cli` because it is operational
 work that benefits commercial customers (forensic accounting firms, internal audit teams).
 
-Status: shipped in v3.1.1 (D53, prompt 09.17, 2026-05-09).
+Status: shipped under D53 (prompt 09.17, 2026-05-09 — see Appendix D).
 
 ---
 
@@ -1930,7 +1820,7 @@ the configured `BufferEvictionPolicy` — default `AnomalyEmittingEvictionPolicy
 `anomaly.predecessor_missing` event AND delivers the original event (D44.2 anti-pattern:
 silent drop on TTL is data loss). 30-second TTL default per §9.6.
 
-The reorder buffer ships in `onde-sdk-java-pro` (D44 / v3.0.2). All three ordering modes
+The reorder buffer ships in `onde-sdk-java-pro` (D44 — see Appendix D). All three ordering modes
 ship at v0.1.0 per v2.3 §T10:
 
 1. **Chain order** (`Ordering.CHAIN`, default) — events delivered in the producer's chain
@@ -2238,7 +2128,7 @@ are conformance-gated; divergences are spec gaps.
 The following features are explicitly **deferred** from v0.1.0. Each entry has a specific
 trigger that would prompt revisiting; "customer-driven" is the catch-all for items where no
 specific trigger applies. Shipped features that previously occupied slots in this section
-have been removed in v3.1.0; the per-section history is preserved in
+have been removed; the per-section history is preserved in
 `docs/SPEC_DECISIONS.md` (D44 aggregation, D45 query index, D46 mTLS, D47 annotation
 runtime) and in Appendix D of this spec.
 
@@ -2255,7 +2145,7 @@ runtime) and in Appendix D of this spec.
 | §13.12 Privacy / selective disclosure primitives | See expanded narrative below. Year-2 deferral for cryptographic-engineering-depth reasons; v0.1.0 by-reference payloads (§5.2) cover basic privacy use cases. | Customer signal will drive prioritisation within year-2; whistleblower-protection / discovery-without-PII / regulatory-verification-without-PII customer pulls. | `docs/onde_technical_spec_v3.0.md` §5.2 (by-reference payloads); SPEC_DECISIONS D32-D40. |
 | §13.13 Anomaly detection module (`onde-analyze`) | See expanded narrative below. Analytics work distinct from cryptographic primitives; speculative detectors before customer signal would anchor expectations on patterns that may not match real fraud profiles. | Year-2 evaluation post-customer-driven detector requirements. | n/a (placeholder concept; no repo yet). |
 
-**§13.7, §13.9, §13.10 are removed in v3.1.0.** Query index (D45 / 09.09), aggregation
+**§13.7, §13.9, §13.10 are removed.** Query index (D45 / 09.09), aggregation
 runtime (D44 / 09.08), and node-to-node mTLS (D46 / 09.10) all shipped at v0.1.0 and no
 longer belong in the deferred-features section. Their implementation history is in
 Appendix D and `docs/SPEC_DECISIONS.md`.
@@ -2368,10 +2258,10 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D32–D40 | Dual payload mode (PM.01, spec v2.4) | §5 |
 | D41 | Store public API vs internal classification | §9.1 |
 | D43 | Multi-segment Merkle architecture: rotation triggers (D43.1), within-segment anchor semantics (D43.2 R3), byte-identity preservation (D43.5), rotation seam atomicity (D43.6), leaf-prefix path encoding (D43.8), External Mode single-segment scope (D43.9) | §3.7, §4.2, §4.4 |
-| D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7). **F-18 wiring closures (D44.8 + D44.9, prompt 09.07.1.3, 2026-05-10):** `AggregationProducerProcessor` emits `aggregation.partial` after each persisted checkpoint via the `PartialAggregationEmitter` SPI (default `DefaultPartialAggregationEmitter` over `OndeRuntime.emitLifecycle(...)`); checkpoint-then-emit ordering with emit failures isolated (D44.8); replay re-emission produces a byte-identical `AggregationPartial` proto payload via `PartialState.foldedInputHashes()` supplying a deterministic `received_hash` on the `recover()` path (D44.9). Spec patched to v3.1.4. | §3.7, §6.2, §9.2, §9.3 |
+| D44 | Aggregation runtime architecture: three ordering modes (D44.1), `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), idempotency token derivation (D44.3), `DeduplicationIndex` interface + Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime placement (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7). **F-18 wiring closures (D44.8 + D44.9, prompt 09.07.1.3, 2026-05-10):** `AggregationProducerProcessor` emits `aggregation.partial` after each persisted checkpoint via the `PartialAggregationEmitter` SPI (default `DefaultPartialAggregationEmitter` over `OndeRuntime.emitLifecycle(...)`); checkpoint-then-emit ordering with emit failures isolated (D44.8); replay re-emission produces a byte-identical `AggregationPartial` proto payload via `PartialState.foldedInputHashes()` supplying a deterministic `received_hash` on the `recover()` path (D44.9). | §3.7, §6.2, §9.2, §9.3 |
 | D45 | Embedded query index architecture: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer index isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6 LOCKED), public/internal package classification (D45.7) | §9.1, §13.7 |
 | D46 | Node-to-node mTLS: cert generation per D46.1 (ECDSA P-256 self-signed X.509), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert expiry auto-revoke (D46.6 NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package classification (D46.9) | §9.1, §13.10 |
-| D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB; D47.3 amended in v3.0.6.1 / prompt 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method, closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in v3.0.6, prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6). **F-16 wiring closures (D47.1c, D47.2c, D47.4c, D47.5c — prompt 09.07.1.1, 2026-05-09):** `OndeRuntime.emitLifecycle(...)` + `OndeAnnotationRegistrar` emit `producer.registered` once per producer-id (D47.1c); `ConsumerDispatcher.halted` + composed registrar reporter emit `consumer.error` AND halt the dispatcher on first handler exception (D47.2c); `OndeRuntime.shutdown()` / `AutoCloseable` + Spring `OndeRuntimeShutdownLifecycle` (`SmartLifecycle` + `DisposableBean`) emit `producer.suspended` per registered producer-id on graceful shutdown (D47.4c); spec §6.2 prose at lines 1056–1059 verified accurate post-fix (D47.5c). No spec version bump — wiring-fixes inside the existing D47 surface, not new architecture. The five `@Disabled` integration tests landed in `onde-sdk-java-pro-spring-boot-starter` (09.07.1) re-enabled and pass green. | §6.2 |
+| D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in onde-sdk-java-core (D47.3 cycle-break mirroring D44.4; embedded impls use RocksDB not MapDB; D47.3 amended via prompt 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method, closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in prompt 09.11.0a — supersedes the deviation-3 documentation-only approach shipped in 09.11), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6). **F-16 wiring closures (D47.1c, D47.2c, D47.4c, D47.5c — prompt 09.07.1.1, 2026-05-09):** `OndeRuntime.emitLifecycle(...)` + `OndeAnnotationRegistrar` emit `producer.registered` once per producer-id (D47.1c); `ConsumerDispatcher.halted` + composed registrar reporter emit `consumer.error` AND halt the dispatcher on first handler exception (D47.2c); `OndeRuntime.shutdown()` / `AutoCloseable` + Spring `OndeRuntimeShutdownLifecycle` (`SmartLifecycle` + `DisposableBean`) emit `producer.suspended` per registered producer-id on graceful shutdown (D47.4c); spec §6.2 prose verified accurate post-fix (D47.5c). Wiring-fixes inside the existing D47 surface, not new architecture. The five `@Disabled` integration tests landed in `onde-sdk-java-pro-spring-boot-starter` (09.07.1) re-enabled and pass green. | §6.2 |
 | D-CC | Three-way verifier conformance (Java + Python + WASM) on shared 28-fixture corpus (D-CC1), corpus stays in onde-verify-python (D-CC2), WASM runs via Node.js target not browser (D-CC3), customer-facing byte-identical guarantee in onde-verify README (D-CC4). Closes 09.02.1 / closes the validation-gate cross-impl item before 09.07. | §7.7 |
 | D49 | Multi-party signing extension: REQUIRED_ALL + THRESHOLD event semantics (D49.1, D49.2), canonical preimage extension with multi_party_indicator + additional_signers + optional threshold_required (D49.3, NONE preserves D43.5 byte-identity), signature-list storage layer (D49.4), per-mode verification semantics with binary PASS/FAIL (D49.5), MultiPartyEventSigner + MultiPartySignedEvent.aggregate API in onde-sdk-java-core (D49.6), @OndeProducer.coSigners + thresholdSigners + thresholdRequired annotation surface with synchronous in-process aggregator (D49.7). Closes 09.13. Cross-impl conformance vectors at `onde-verify-python/tests/fixtures/multi-party-vectors.json` (Java + Python + WASM three-way agreement post-09.07.2 — see D-WASM-1). | §3.1, §3.3, §3.4, §6.1, §6.2 |
 | D50 | External time anchoring: `external.time-anchor` lifecycle event with RFC 3161 token + chain-head digest + TSA identity + HLC (D50.1), TSA configuration surface with default DigiCert + FreeTSA + customer-TSA endpoints (D50.2), opt-in cadence-driven scheduler with non-blocking TSA-failure handling (D50.3), event-level verification with attribution `external_time_anchor_invalid` and HLC-vs-genTime consistency check (D50.4), bundled-roots + custom + JVM-fallback trust model with revocation deferred to v0.2.0 (D50.5), `onde anchor` CLI commands trigger / status / verify (D50.6). Closes 09.14. Cross-impl conformance vectors at `onde-verify-python/tests/fixtures/anchor-vectors.json` (Java + Python + WASM codec-layer three-way agreement post-09.07.2 — see D-WASM-2; full RFC 3161 token verification in WASM partial per D-WASM-3). | §3.7, §3.8, §7.4 |
@@ -2380,7 +2270,7 @@ D1–D41+; the entries directly relevant to v3.0 prose:
 | D52 | Hardware-backed key management via PKCS#11: opt-in `Pkcs11EventSigner` in `onde-sdk-java-core` whose signature bytes are byte-identical to the software signer (D52.1, verifiers unchanged → D-CC unaffected); shared YAML configuration shape across Witness / Store / Spring starter with PIN sourced from env var, never inline (D52.2); on-HSM key generation via JCA `KeyPairGenerator.getInstance("EC", provider)` so the private scalar is created inside the token (D52.3); validated targets AWS CloudHSM + Google Cloud HSM + Azure Dedicated HSM + SoftHSM2, on-prem HSMs architecturally supported but unvalidated (D52.4); public `EventSigner` API unchanged so customer application code is identical regardless of where the key lives (D52.5); SoftHSM2-gated tests via `@EnabledIfSoftHsmAvailable` keep the build green when SoftHSM2 isn't installed (D52.6). Closes 09.16. Cross-impl conformance unchanged because the wire signature is unchanged. | §3.6, §6.1, §6.5 |
 | D53 | Evidence summary presentation layer over `.owp` verification: `EvidenceSummary` record as a parallel projection of `VerificationReport` for non-developer audiences (D53.1); six-section content surface — header / chain of custody / cryptographic checks / event manifest / trust model / verifier footer (D53.2); evidence-grade visual discipline — serif body, status-only colour, grouped-hex hashes, no decorative gradients / shadows (D53.3); browser verifier `verify.aryamind.ma` upgrade to render the same HTML inline post-verification with `window.print()` Download-PDF button (D53.4); `onde evidence-package` CLI for multi-file ZIP bundling with chain-of-custody metadata (D53.5); custodian signing leverages D52's `Pkcs11EventSigner` when `--pkcs11-*` flags are set, software key path otherwise (D53.6); license boundary — single-file summary in open layer (Apache 2.0), multi-file bundling + custodian signing in proprietary `onde-cli` (D53.7); PDF rendering via `com.openhtmltopdf:openhtmltopdf-pdfbox` (D53.8 — pure Java, no native deps); golden-file HTML tests with volatile-field stripping plus PDF structural-validity tests via PDFBox (D53.9). Closes 09.17. Implemented in `io.onde.verify.evidence` (Apache 2.0) + `io.onde.cli.evidence` (proprietary) + `verify.aryamind.ma` (web). | §7.4, §7.9 |
 | D48 | Post-09.06.5 implementation decisions consolidation: cross-reference entry collecting D44 (aggregation runtime), D45 (query index), D46 (mTLS), D47 (annotation runtime), D49 (multi-party signing), D50 (external time anchoring), D51 (proof of non-existence), D52 (PKCS#11 hardware keys) as the v0.1.0 commercial layer architecture. Each decision was implemented via a corresponding 09.x prompt with cross-impl harness validation where wire format was affected. Closes 09.12 v2. Numerically lower than D49–D52 because the consolidation slot was reserved at the five-review synthesis time but execution-time ordering shipped D49–D52 individually first. | This appendix; §13 cleanup; STRATEGY_DECISIONS S1, S5, S20, S21, S22 (via §11). |
-| D54 | Resilience patterns. Witness-side (D54.1–D54.4, prompt 09.05): pattern selection per dependency (Resilience4j retry + per-attempt timeout around `EventSource.start` Kafka/CDC poll and `ProofWriter.write` S3/filesystem write; circuit breaker intentionally not used at the witness boundary in v0.1.0); optional `resilience:` YAML config block; `WitnessMetrics` SPI with five operational counters (`onde_witness_kafka_poll_retries_total`, `onde_witness_kafka_poll_failures_total`, `onde_witness_s3_write_retries_total`, `onde_witness_s3_write_failures_total`, `onde_witness_s3_write_timeouts_total`); decorator placement in `witness-core` so adapters and sinks remain free of resilience concerns. SDK-side closure (D54.5 deferred at 09.05; closed at 09.07.3 under D54.7–D54.9 as a no-op): the SDK does not ship a gRPC client in v0.1.0 (no `OndeClient`, no `ManagedChannel`, no protobuf stub), so there is no gRPC call site to wrap; integration with `onde-store` is in-process via `ProducerContext`. A forward-compatible kit ships under `io.onde.sdk.pro.resilience` (`DefaultGrpcResilienceConfig`, `RetryableSinkClassifier` with conservative don't-retry-unknown default per D54.8, `ResilientEventSink` decorator) for customers who later wire a remote `EventSink`; `OndeMetrics` (D47.6) gains `recordSinkRetry` / `recordSinkTimeout` / `recordSinkCircuitBreakerTransition` so Spring Boot starter Micrometer wrappers re-expose `onde_sdk_grpc_retries_total` / `onde_sdk_grpc_circuit_breaker_state` / `onde_sdk_grpc_timeouts_total` (D54.9). D54.6 documents the v3.1.1 → v3.1.2 spec patch for the witness-side increment; D54.7 closure required no spec version bump. Closes F-13. | §1, §6.2 |
+| D54 | Resilience patterns. Witness-side (D54.1–D54.4, prompt 09.05): pattern selection per dependency (Resilience4j retry + per-attempt timeout around `EventSource.start` Kafka/CDC poll and `ProofWriter.write` S3/filesystem write; circuit breaker intentionally not used at the witness boundary in v0.1.0); optional `resilience:` YAML config block; `WitnessMetrics` SPI with five operational counters (`onde_witness_kafka_poll_retries_total`, `onde_witness_kafka_poll_failures_total`, `onde_witness_s3_write_retries_total`, `onde_witness_s3_write_failures_total`, `onde_witness_s3_write_timeouts_total`); decorator placement in `witness-core` so adapters and sinks remain free of resilience concerns. SDK-side closure (D54.5 deferred at 09.05; closed at 09.07.3 under D54.7–D54.9 as a no-op): the SDK does not ship a gRPC client in v0.1.0 (no `OndeClient`, no `ManagedChannel`, no protobuf stub), so there is no gRPC call site to wrap; integration with `onde-store` is in-process via `ProducerContext`. A forward-compatible kit ships under `io.onde.sdk.pro.resilience` (`DefaultGrpcResilienceConfig`, `RetryableSinkClassifier` with conservative don't-retry-unknown default per D54.8, `ResilientEventSink` decorator) for customers who later wire a remote `EventSink`; `OndeMetrics` (D47.6) gains `recordSinkRetry` / `recordSinkTimeout` / `recordSinkCircuitBreakerTransition` so Spring Boot starter Micrometer wrappers re-expose `onde_sdk_grpc_retries_total` / `onde_sdk_grpc_circuit_breaker_state` / `onde_sdk_grpc_timeouts_total` (D54.9). D54.6 documents the witness-side increment in Appendix D; D54.7 closure is a no-op. Closes F-13. | §1, §6.2 |
 
 #### Sidebar — design alternative considered: fastest-ack quorum replication (former §T23)
 
@@ -2517,372 +2407,49 @@ A summary of structural changes from v2.3 to v3.0. The full per-section drift au
 Code that verifies v2.3-produced `.owp` files continues to work against v3.0 specification.
 The changes between v2.3 and v3.0 are documentation, not behaviour.
 
-**v3.0 → v3.1.0 (2026-05-10) — cumulative consolidation entry (prompt 09.12 v2)**
+#### Decision history (v3.0 baseline + post-v3.0 additions)
 
-The v3.0 → v3.0.x point-version churn (v3.0.1 through v3.0.11, twelve increments
-across six weeks) is consolidated into a single coherent v3.1.0 entry representing
-the post-09.06.5 v0.1.0-ready specification. Per the 09.12 v2 Phase 4 directive the
-filename `onde_technical_spec_v3.0.md` is preserved (filename rename creates churn
-for everyone with a stale link); only the document version inside this file is
-bumped. The per-prompt point-version entries that previously occupied this section
-(v3.0 → v3.0.1, v3.0.1 → v3.0.2, …, v3.0.10 → v3.0.11) have been rolled up into
-this single narrative; the per-prompt validation evidence remains accessible via
-`docs/SPEC_DECISIONS.md` (D43–D52, D-CC), per-repo commit history, and
-`onde-verify-python/findings.md` closure log.
+The v3.0 baseline ships under the strategic positioning locked by the five-review
+synthesis (`STRATEGY_DECISIONS.md` §11, S1 / S5 / S20 / S21 / S22). Architectural
+additions below are documented inline in §3–§10; this table is the chronological
+evidence pointer. Cumulative validation evidence: 28/28 cross-impl harness three-way
+agreement (Java + Python + WASM); 120/120 onde-protocol tests; 157/157 onde-sdk-java-pro
+tests; 381/381 onde-store tests; per-CLI suites green. Per-finding closure log lives
+in `onde-verify-python/findings.md`; per-prompt evidence is preserved in
+`docs/SPEC_DECISIONS.md` (D43–D55, D-CC, D-WASM) and per-repo git history.
 
-**Strategic context (locked in this prompt's STRATEGY_DECISIONS update).** v3.1.0
-ships under the strategic positioning locked by the five-review synthesis:
-- **S1 — Vision and platform identity** (rewritten): Onde is tamper-evident event
-  integrity infrastructure; platform identity is deliberately broad to keep
-  multiple wedges natural.
-- **S5 — Commercial positioning for v0.1.0** (rewritten): fraud-investigation
-  evidence and audit defense, evidence-language surface, insider-threat
-  resilience differentiator.
-- **S20 — Wedge-then-platform expansion logic** (new): defensive-necessity wedge
-  first (v0.1.0), bilateral coordination (Connect, v0.2.0) and platform
-  extensions (Contracts, traceability, supply chain, B2B disputes) follow.
-- **S21 — Deep strategic compass** (new, internal): the underlying value
-  proposition is reducing institutional ambiguity in disputed-history scenarios.
-- **S22 — Language discipline across positioning layers** (new): buyer-facing
-  language vs internal compass language vs technical documentation stay
-  separated.
+| Date | Prompt | Decision(s) | Summary | Sections touched | Wire-format impact |
+|---|---|---|---|---|---|
+| 2026-05-09 | 09.06.5 | D43 | Native Mode multi-segment Merkle: rotation triggers (D43.1), within-segment anchor semantics (D43.2 R3), byte-identity preservation (D43.5), rotation seam atomicity (D43.6), leaf-prefix path encoding (D43.8), External Mode single-segment scope (D43.9). Cross-impl harness 28/28. | §3.7, §4.1, §4.2, §4.4 | Additive; OWP §5.2 patched 1.0.0 → 1.0.2. D43.5 byte-identity preserved. |
+| 2026-05-09 | 09.08 | D44 | Aggregation runtime: `ReorderBuffer` interface + Caffeine impl + `AnomalyEmittingEvictionPolicy` (D44.2), `IdempotencyTokenDeriver` (D44.3), `DeduplicationIndex` interface with Store-backed and Embedded impls (D44.4), `AggregationPartial` lifecycle event (D44.5), `@OndeAggregationProducer` runtime (D44.6), `Ordering.CAUSAL` consumer runtime (D44.7). Closes §13.9 deferral. T13 CRDT gossip remains out of scope. | §6.2, §9.2, §9.3 | None at the wire. New lifecycle event type added. |
+| 2026-05-09 | 09.09 | D45 | Embedded query index: three RocksDB column families (D45.1), index-as-chain replay invariant (D45.2), per-producer isolation (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain replay (D45.5), synchronous index writes (D45.6), public/internal classification (D45.7). Public `QueryBuilder` / `QueryResult` API + `onde query` CLI subcommand. Closes §13.7 deferral. | §9.1 | None — derived index, not a wire change. |
+| 2026-05-08 | 09.10 | D46 | Node-to-node mTLS: ECDSA P-256 self-signed X.509 certs per node (D46.1), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC default (D46.2), trust-store-as-Onde-log (D46.3), trust-store distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5), cert auto-revoke on expiry (D46.6 — NEW vs v2.3), compromise handling via chain-as-revocation-list (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal classification (D46.9). CLI commands: `onde rotate-node-key`, `onde trust list-nodes`, `onde trust revoke-node`, `onde cluster join`. Closes §13.10 deferral and M3 / F-9. | §9.1 | None — transport security, not chain wire. |
+| 2026-05-08 | 09.11 / 09.11.0a / 09.11.1 | D47 | Annotation runtime: `@OndeProducer` runtime via `ProducerInvoker` (D47.1, distinct from `AggregationProducerProcessor`), `@OndeConsumer` via extended `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer` interfaces in `onde-sdk-java-core` (D47.3 cycle-break mirroring D44.4; amended in 09.11.1 — `StoreBackedChainHeadStore` persists the full `ChainHead` triple via `CasStore.compareAndSwapTriple`, closing 09.11 deviation 5 best-effort-zero), Spring Boot integration via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised in 09.11.0a), reflection default + opt-in compile-time scanner (D47.5), public/internal classification (D47.6). Resolves M1 contradiction in pre-09.11 §6.2. | §6.2 | None — runtime placement, not wire. |
+| 2026-05-09 | 09.02.1 | D-CC | Three-way verifier conformance (Java + Python + WASM) on shared 28-fixture corpus (D-CC1), corpus stays in `onde-verify-python` (D-CC2), WASM runs via Node.js target not browser (D-CC3), customer-facing byte-identical guarantee in `onde-verify` README (D-CC4). Phase 3 ports D43.8 leaf-prefix path encoding into the WASM verifier; conformance reaches 28/28 three-way. | §7.7 | None — conformance contract over the existing wire. |
+| 2026-05-09 | 09.13 | D49 | Multi-party signing: REQUIRED_ALL + THRESHOLD event semantics (D49.1, D49.2), canonical preimage extension with `multi_party_indicator` + `additional_signers` + optional `threshold_required` (D49.3 — NONE preserves D43.5 byte-identity), signature-list storage layer (D49.4), per-mode verification semantics with binary PASS/FAIL (D49.5), `MultiPartyEventSigner` + `MultiPartySignedEvent.aggregate` API in `onde-sdk-java-core` (D49.6), `@OndeProducer.coSigners` + `thresholdSigners` + `thresholdRequired` annotation surface with synchronous in-process aggregator (D49.7). Vectors at `onde-verify-python/tests/fixtures/multi-party-vectors.json`. | §3.1, §3.3, §3.4, §6.1, §6.2 | Additive multi-party block when opted in; OWP patched 1.0.2 → 1.1.0. NONE-mode events remain byte-identical. |
+| 2026-05-10 | 09.14 | D50 | External time anchoring: `external.time-anchor` lifecycle event with RFC 3161 token + chain-head digest + TSA identity + HLC (D50.1), TSA configuration surface with default DigiCert + FreeTSA + customer-TSA endpoints (D50.2), opt-in cadence-driven scheduler with non-blocking TSA-failure handling (D50.3), event-level verification with attribution `external_time_anchor_invalid` (D50.4), bundled-roots + custom + JVM-fallback trust model (D50.5), `onde anchor` CLI commands trigger / status / verify (D50.6). Vectors at `onde-verify-python/tests/fixtures/anchor-vectors.json`; full RFC 3161 verification gated to Java + Python in v0.1.0. | §3.7, §3.8, §7.4 | Additive lifecycle event type; OWP patched 1.1.0 → 1.1.1 (new §7 anchor verification step). Chains without anchoring remain byte-identical. |
+| 2026-05-10 | 09.15 | D51 | Enumeration-based proofs of non-existence: walk-and-filter prover model (D51.1, cryptographic non-membership deferred to v0.2.0); five-primitive predicate language `SchemaHashMatches` / `IntendedAfterContains` / `SignedBy` / `PayloadContainsPattern` + `And` / `Or` (D51.2); `NonExistenceProver.prove(Path, Iterable<OndeEvent>, long, long, NonExistencePredicate)` API (D51.3); range-coverage check throws on out-of-range queries (D51.4); `onde non-existence verify` CLI with `key=<hex>` AND/OR DSL (D51.5). Implemented in `io.onde.verify.nonexistence` (Apache 2.0) + `io.onde.cli.nonexistence` (proprietary). | §7.8 | None — verifier-side, no wire change. |
+| 2026-05-10 | 09.16 | D52 | Hardware-backed key management via PKCS#11: opt-in `Pkcs11EventSigner` in `onde-sdk-java-core` whose signature bytes are byte-identical to the software signer (D52.1, verifiers unchanged → D-CC unaffected); shared YAML configuration shape across Witness / Store / Spring starter with PIN sourced from env var (D52.2); on-HSM key generation via JCA `KeyPairGenerator.getInstance("EC", provider)` (D52.3); validated targets AWS CloudHSM + Google Cloud HSM + Azure Dedicated HSM + SoftHSM2, on-prem HSMs architecturally supported but unvalidated (D52.4); public `EventSigner` API unchanged (D52.5); SoftHSM2-gated tests via `@EnabledIfSoftHsmAvailable` (D52.6). | §3.6, §6.1, §6.5 | None — signature bytes are byte-identical to the software path. |
+| 2026-05-10 | 09.12 v2 | D48 | Post-09.06.5 implementation decisions consolidation: cross-reference entry collecting D44 (aggregation runtime), D45 (query index), D46 (mTLS), D47 (annotation runtime), D49 (multi-party signing), D50 (external time anchoring), D51 (proof of non-existence), D52 (PKCS#11 hardware keys) as the v0.1.0 commercial-layer architecture. Strategic positioning locked: S1 / S5 / S20 / S21 / S22. §13.7, §13.9, §13.10 removed (shipped); §13.1 reframed to v0.2.0 commitment; §13.12 (privacy) and §13.13 (anomaly detection) added. | Appendix D; §13 cleanup; STRATEGY_DECISIONS S1, S5, S20, S21, S22. | None. |
+| 2026-05-09 | 09.17 | D53, D-WASM | Evidence summary presentation layer: `EvidenceSummary` parallel projection of `VerificationReport` for non-developer audiences (D53.1); six-section content surface — header / chain of custody / cryptographic checks / event manifest / trust model / verifier footer (D53.2); evidence-grade visual discipline (D53.3); browser verifier renders the HTML inline post-verification with `window.print()` Download-PDF button (D53.4); `onde evidence-package` CLI for multi-file ZIP bundling (D53.5); custodian signing leverages D52's `Pkcs11EventSigner` when `--pkcs11-*` flags are set, software key path otherwise (D53.6); license boundary — single-file summary in open layer, multi-file bundling in proprietary `onde-cli` (D53.7); PDF rendering via `com.openhtmltopdf:openhtmltopdf-pdfbox` (D53.8); golden-file HTML tests + PDFBox structural-validity tests (D53.9). D-WASM-1/2/3/4 closes F-15 by porting D49 multi-party preimage and D50 anchor codec to Rust/WASM (full RFC 3161 in WASM deferred). | §7.4, §7.9, §7.3 | Presentation-layer only. OWP bumped 1.1.1 → 1.1.2 to reference the evidence summary as a legitimate verifier output mode (verification procedure bytes unchanged). |
+| 2026-05-10 | 09.05 (Witness) + 09.07.3 (SDK) | D54 | Resilience patterns. Witness-side (D54.1–D54.4): Resilience4j retry + per-attempt timeout around `EventSource.start` Kafka/CDC poll and `ProofWriter.write` S3/filesystem write; circuit breaker not used at the witness boundary in v0.1.0; optional `resilience:` YAML config block; `WitnessMetrics` SPI with five operational counters; decorator placement in `witness-core`. SDK-side closure (D54.5 deferred at 09.05; closed at 09.07.3 under D54.7–D54.9 as no-op): SDK does not ship a gRPC client in v0.1.0. Forward-compatible kit ships under `io.onde.sdk.pro.resilience` (`DefaultGrpcResilienceConfig`, `RetryableSinkClassifier` with conservative don't-retry-unknown default per D54.8, `ResilientEventSink` decorator); `OndeMetrics` (D47.6) gains `recordSinkRetry` / `recordSinkTimeout` / `recordSinkCircuitBreakerTransition` (D54.9). Closes F-13. | §1, §6.2 | None. |
+| 2026-05-10 | 09.07.4 | D55 | `onde-cli` distribution channels: container-embedded (Channel 1), standalone signed jar in delivery package (Channel 2), customer-internal Maven (Channel 3) per D55.1; per-customer-profile selection matrix (D55.2); GPG verification documented as prerequisite (D55.3). Closes M2. | §10.2.1, §10.3 | None. |
+| 2026-05-09 | 09.07.1.1 | D47.1c, D47.2c, D47.4c, D47.5c | F-16 closure (lifecycle-event emission wiring inside the existing D47 surface). `OndeRuntime.emitLifecycle(...)` + `OndeAnnotationRegistrar` emit `producer.registered` once per producer-id (D47.1c); `ConsumerDispatcher.halted` + composed registrar reporter emit `consumer.error` AND halt the dispatcher on first handler exception (D47.2c); `OndeRuntime.shutdown()` / `AutoCloseable` + Spring `OndeRuntimeShutdownLifecycle` (`SmartLifecycle` + `DisposableBean`) emit `producer.suspended` per registered producer-id on graceful shutdown (D47.4c); §6.2 prose verified accurate post-fix (D47.5c). Five `@Disabled` integration tests in `onde-sdk-java-pro-spring-boot-starter` re-enabled and pass green. | §6.2 | None — wiring fix inside an existing surface. |
+| 2026-05-10 | 09.07.1.2 | D50.7–D50.12 | F-17 closure (production wire-up of D50 external time anchoring on the Store side). `OndeNodeServer.start(...)` constructs a `DefaultStoreChainHeadProvider`, an `HttpStoreTsaClient` posting RFC 3161 `TimeStampReq` to the configured TSA, and a `DefaultStoreAnchorEmitter` that builds the anchor payload via `ExternalTimeAnchorCodec.encode(...)` and appends it through the new `ProducerContext.writeLifecycleEvent(payload, schemaHash)` API. `OndeNodeServerConfig.Builder` defaults `timeAnchoring` to enabled with FreeTSA primary + DigiCert fallback at 24h cadence (D50.8). Operator-facing stderr notice fires under bundled defaults (D50.10). `MockTsaServer` in tests via BC TSP behind JDK `HttpServer` on 127.0.0.1 (D50.9). Phase 9 broader-codec re-audit (D50.12) surfaces F-18 (`AggregationPartialCodec` lacks production caller). | §3.8, §9.5 | None — anchors continue to be ordinary chain leaves with the existing schema hash; cross-impl conformance vectors remain green. |
+| 2026-05-10 | 09.07.1.3 | D44.8, D44.9 | F-18 closure (production wire-up of `aggregation.partial` lifecycle emission on the SDK side). `AggregationProducerProcessor` fires the new `PartialAggregationEmitter` SPI after every persisted checkpoint and once per replay during `recover()`. Default `DefaultPartialAggregationEmitter` routes through `OndeRuntime.emitLifecycle(...)` (same seam as D47.1c). D44.8 — checkpoint-then-emit (emit failures log/meter and continue; checkpoint is durable source of truth). D44.9 — replay byte-determinism (a restart that re-emits via `recover()` produces a byte-identical `AggregationPartial` proto payload, anchored on `PartialState.foldedInputHashes()` accessor). On-disk RocksDB checkpoint format (D44.5) unchanged at format version 1. `AggregationProducerProcessor.Builder.partialEmitter(...)` defaults to `noop()` for backward compat. Four new tests in `AggregationPartialEmissionTest`; existing 153 SDK pro tests stay green. Phase 6 broader-codec re-audit confirmed every lifecycle codec in `onde-protocol` now has at least one production caller. | §6.2 | None — no on-disk format change, no wire-format change to existing events, no cross-impl harness fixture refresh required. |
+| 2026-05-11 | 09.07.6 | F-19 closure (Witness-side anchor scaffolding deletion) | Witness-side D50 anchor scaffolding shipped in 09.14 Phase 4 (`AnchorEmitter`, `ChainHeadProvider`, `TsaClient`, `HttpTsaClient`, `TimeAnchorScheduler`, `TimeAnchoringConfig` under `io.onde.witness.core.anchor`) had no production implementations and was never wired into `WitnessServerApplication.run(...)`. Inspection established that wiring is structurally blocked at the v0.1.0 OWP file format (no per-leaf `schema_hash` field on the witness path → anchor leaves cannot be discovered by `OwpVerifier` / `Rfc3161AnchorVerifier`). Per the "wire it or delete it" rule, the witness-side scaffolding was deleted; v0.1.0 anchoring ships only on the Store side (D50.7) where it is end-to-end verifiable. §2 narrative updated to "periodic anchor scheduler in Store" (was "in Witness and Store"). Re-introduction scheduled with a witness OWP format bump (post-MVP, customer-driven). | §2 | None. Store-side anchoring (D50.7) untouched. |
+| 2026-05-11 | 08.05 | D20 RESOLVED | D20 documentation closure. The original D20 carry-over (Apache `onde-sdk-java` / `onde-cli` depending on commercial `io.onde:store-server` at compile time) was already structurally closed by 07.06 (SDK split — `EventProducer` moved to `onde-sdk-java-pro`; `onde-sdk-java-core` has zero `io.onde.store.*` imports) and 09.03 (`onde-cli` flipped to proprietary commercial per `STRATEGY_DECISIONS.md` §S6, making the CLI's continued direct dependency on `io.onde:store-server` commercial → commercial). 08.05 only updates `SPEC_DECISIONS.md` D20 from open to RESOLVED. No `ProducerContext` interface extracted to `onde-protocol` (the original D20 plan): post-07.06 there is no Apache 2.0 caller; D41 / PO.03 already narrowed `ProducerContext.segments()`'s return type to the new `SegmentDirectory` PUBLIC interface. D6-FINDING-1 already RESOLVED at PO.03 / D41. | (none — bookkeeping only) | None. |
 
-See `docs/STRATEGY_DECISIONS.md` §11 for the full prose.
+**Tagging deferral.** This document is the v3.0 baseline + post-v3.0 in-place
+absorption. The git tag for v3.0 is gated on the 09.07 alignment audit closure
+plus the additional validation gate items per existing methodology and is cut by a
+later operation. Customer-visible spec stays at v3.0 — wire-format compatibility is
+unchanged across the post-v3.0 additions tabulated above (cross-impl harness 28/28
+three-way agreement is the executable proof).
 
-**Architectural decisions absorbed in v3.1.0.** Each decision below was
-implemented via its own 09.x prompt with cross-impl harness validation where wire
-format was affected.
+**Per-prompt evidence pointers.** `docs/SPEC_DECISIONS.md` (D43–D55, D-CC, D-WASM,
+D48), per-repo git history, `onde-verify-python/findings.md` closure log.
 
-- **D43 — Multi-segment Merkle architecture** (prompt 09.06.5). Native Mode
-  multi-segment Merkle support, additive wire-format extension preserving D43.5
-  byte-identity. Touched §3.7 (SegmentRotation lifecycle event), §4.1
-  (OWP_SPECIFICATION reference v1.0.0 → v1.0.2), §4.2 (per-segment anchors,
-  within-segment inclusion proofs, External Mode single-segment scope D43.9,
-  rotation seam atomicity D43.6), §4.4 (strengthened backward compatibility).
-  Cross-impl harness 28/28 full agreement.
-- **D44 — Aggregation runtime** (prompt 09.08). `ReorderBuffer` interface +
-  Caffeine impl + `AnomalyEmittingEvictionPolicy`, `IdempotencyTokenDeriver`,
-  `DeduplicationIndex` interface with Store-backed and Embedded impls,
-  `AggregationPartial` lifecycle event, `@OndeAggregationProducer` runtime,
-  `Ordering.CAUSAL` consumer runtime. Touched §6.2, §9.2, §9.3, §13.9 (now
-  removed). T13 CRDT gossip layer remains out of scope.
-- **D45 — Embedded query index** (prompt 09.09). Three RocksDB column families
-  (D45.1), index-as-chain replay invariant (D45.2), per-producer isolation
-  (D45.3), additive-extensible builder API (D45.4), restart rebuild from chain
-  replay (D45.5), synchronous index writes (D45.6), public/internal package
-  classification (D45.7). Public `QueryBuilder`/`QueryResult` API + `onde query`
-  CLI subcommand. Touched §9.1; §13.7 now removed.
-- **D46 — Node-to-node mTLS** (prompt 09.10). ECDSA P-256 self-signed X.509
-  certs per node (D46.1), `TrustEstablishmentPolicy` PUBLIC strategy + TOFC
-  default (D46.2), trust-store-as-Onde-log substrate (D46.3), trust-store
-  distribution via cluster join (D46.4), cert rotation with retire TTL (D46.5),
-  cert auto-revoke on expiry (D46.6 NEW vs v2.3), compromise handling
-  (D46.7), `OndeNodeServer.start()` throw fix (D46.8), public/internal package
-  classification (D46.9). CLI commands: `onde rotate-node-key`, `onde trust
-  list-nodes`, `onde trust revoke-node`, `onde cluster join`. Touched §9.1;
-  §13.10 now removed.
-- **D47 — Annotation runtime** (prompts 09.11, 09.11.0a, 09.11.1). `@OndeProducer`
-  runtime via `ProducerInvoker` (D47.1, distinct from
-  `AggregationProducerProcessor`), `@OndeConsumer` via extended
-  `ConsumerDispatcher` (D47.2), `ChainHeadStore` + `ConsumerCheckpointer`
-  interfaces in `onde-sdk-java-core` (D47.3 cycle-break mirroring D44.4;
-  D47.3 amended in 09.11.1 — `StoreBackedChainHeadStore` persists the full
-  `ChainHead` triple via the new `CasStore.compareAndSwapTriple` method,
-  closing the 09.11 deviation 5 best-effort-zero gap), Spring Boot integration
-  via `onde-sdk-java-pro-spring-boot-starter` sibling repository (D47.4 revised
-  in 09.11.0a), reflection default + opt-in compile-time scanner (D47.5),
-  public/internal classification (D47.6). Touched §6.2 fully rewritten;
-  resolves M1 contradiction in pre-09.11 §6.2 prose.
-- **D-CC — Three-way verifier conformance** (prompt 09.02.1). Java + Python +
-  WASM on shared 28-fixture corpus (D-CC1), corpus stays in
-  `onde-verify-python` (D-CC2), WASM runs via Node.js target (D-CC3),
-  customer-facing byte-identical guarantee in `onde-verify` README (D-CC4).
-  Phase 3 ports D43.8 leaf-prefix path encoding into the WASM verifier;
-  conformance now 28/28 three-way. Touched §7.7.
-- **D49 — Multi-party signing** (prompt 09.13). REQUIRED_ALL + THRESHOLD event
-  semantics (D49.1, D49.2), canonical preimage extension with
-  `multi_party_indicator` + `additional_signers` + optional `threshold_required`
-  (D49.3 — NONE preserves D43.5 byte-identity), signature-list storage layer
-  (D49.4), per-mode verification semantics with binary PASS/FAIL (D49.5),
-  `MultiPartyEventSigner` + `MultiPartySignedEvent.aggregate` API in
-  `onde-sdk-java-core` (D49.6), `@OndeProducer.coSigners` +
-  `thresholdSigners` + `thresholdRequired` annotation surface with synchronous
-  in-process aggregator (D49.7). Touched §3.1, §3.3, §3.4, §6.1, §6.2.
-  Cross-impl conformance vectors at
-  `onde-verify-python/tests/fixtures/multi-party-vectors.json` (Java + Python;
-  WASM gated to v0.2). OWP_SPECIFICATION patched 1.0.2 → 1.1.0.
-- **D50 — External time anchoring** (prompt 09.14). `external.time-anchor`
-  lifecycle event with RFC 3161 token + chain-head digest + TSA identity + HLC
-  (D50.1), TSA configuration surface with default DigiCert + FreeTSA +
-  customer-TSA endpoints (D50.2), opt-in cadence-driven scheduler with
-  non-blocking TSA-failure handling (D50.3), event-level verification with
-  attribution `external_time_anchor_invalid` (D50.4), bundled-roots + custom +
-  JVM-fallback trust model (D50.5), `onde anchor` CLI commands trigger /
-  status / verify (D50.6). Touched §3.7, §3.8, §7.4. Cross-impl conformance
-  vectors gated to Java + Python; WASM v0.1 does not ship RFC 3161
-  verification (`cross_impl_skip = ["wasm"]`). OWP_SPECIFICATION patched
-  1.1.0 → 1.1.1 (new §7 anchor verification step).
-- **D51 — Enumeration-based proofs of non-existence** (prompt 09.15).
-  Walk-and-filter prover model (D51.1, cryptographic non-membership deferred
-  to v0.2.0); five-primitive predicate language `SchemaHashMatches` /
-  `IntendedAfterContains` / `SignedBy` / `PayloadContainsPattern` + `And` /
-  `Or` (D51.2);
-  `NonExistenceProver.prove(Path, Iterable<OndeEvent>, long, long, NonExistencePredicate)`
-  API (D51.3); range-coverage check throws on out-of-range queries (D51.4);
-  `onde non-existence verify` CLI with tiny `key=<hex>` AND/OR DSL (D51.5).
-  Touched §7.8. Implemented in `io.onde.verify.nonexistence` (Apache 2.0) +
-  `io.onde.cli.nonexistence` (proprietary). OWP_SPECIFICATION unchanged.
-- **D52 — Hardware-backed key management via PKCS#11** (prompt 09.16). Opt-in
-  `Pkcs11EventSigner` in `onde-sdk-java-core` whose signature bytes are
-  byte-identical to the software signer (D52.1, verifiers unchanged → D-CC
-  unaffected); shared YAML configuration shape across Witness / Store /
-  Spring starter with PIN sourced from env var (D52.2); on-HSM key generation
-  via JCA `KeyPairGenerator.getInstance("EC", provider)` (D52.3); validated
-  targets AWS CloudHSM + Google Cloud HSM + Azure Dedicated HSM + SoftHSM2,
-  on-prem HSMs architecturally supported but unvalidated (D52.4); public
-  `EventSigner` API unchanged (D52.5); SoftHSM2-gated tests via
-  `@EnabledIfSoftHsmAvailable` (D52.6). Touched §3.6, §6.1, §6.5.
-  OWP_SPECIFICATION unchanged.
-- **D48 — Post-09.06.5 implementation decisions consolidation** (prompt
-  09.12 v2). Cross-reference entry consolidating D44–D47, D49–D52 as the
-  v0.1.0 commercial layer architecture. See `docs/SPEC_DECISIONS.md` D48.
-
-**§13 deferred-features cleanup (prompt 09.12 v2 Phase 3).** §13.7 (query
-index, D45), §13.9 (aggregation, D44), §13.10 (mTLS, D46) removed — the
-shipped features no longer belong in the deferred-features section. §13.1
-(Onde Connect) updated to explicit v0.2.0 commitment with a Q3 2026 target
-launch. §13.2 (Onde Contracts) reframed under fraud-evidence wedge logic as
-"cryptographic evidence for algorithmic decisions" rather than
-smart-contract-adjacent execution. New §13.12 (privacy / selective disclosure)
-and §13.13 (anomaly detection module `onde-analyze`) added with explicit
-year-2 deferral rationale.
-
-**§6.2 narrative coherence (prompt 09.12 v2 Phase 5).** Verified post-09.11
-+ post-09.13 §6.2 reads as a coherent narrative: single-party `@OndeProducer`
-workflow first, multi-party `@OndeProducer` with `coSigners` and
-`thresholdSigners` as extension, `@OndeConsumer` ordering modes (CHAIN,
-CAUSAL, AGGREGATION), `@OndeAggregationProducer` workflow, and the
-persistence-interface placement / discovery story. No rewrite required.
-
-**OWP_SPECIFICATION cross-reference (prompt 09.12 v2 Phase 6).** OWP at
-v1.1.1 with multi-party event semantics (D49, v1.1.0) and external-time
-anchor verification step (D50, v1.1.1). Cross-references to this v3.1.0
-spec point at the right sections. No backfill required.
-
-**Findings closure (prompt 09.12 v2 Phase 8).** M1 (annotation runtime
-contradiction §9.1 vs §6.2) RESOLVED via D47 + D49. M3 (mTLS gap §9.6 vs
-§13.10) RESOLVED via D46 (= F-9 in `onde-verify-python/findings.md`). M2
-(onde-cli delivery channel) and the spec-hygiene m1–m5 items surfaced for
-the 09.07 alignment audit per the prompt's directive.
-
-**Validation evidence rolled up (per-prompt evidence preserved in
-SPEC_DECISIONS).** 28/28 cross-impl harness three-way agreement (Java +
-Python + WASM); 120/120 onde-protocol tests; 96/96 onde-sdk-java-pro
-tests; 381/381 onde-store tests; per-CLI suites green; per-finding closure
-documented in `onde-verify-python/findings.md`.
-
-**Tagging deferral.** v3.1.0 is the spec content version. The git tag
-`v3.1.0` is NOT created in 09.12 v2 — tagging is gated on the 09.07
-alignment audit closure plus the additional validation gate items per
-existing methodology (per the 09.12 v2 anti-pattern rule "Don't tag
-v3.1.0 in this prompt"). The v3.1.0 spec content is in place; the tag
-will be cut by a later operation.
-
-**Filename rationale.** Per the 09.12 v2 Phase 4 user directive: "Pragmatic
-choice — bump the existing `onde_technical_spec_v3.0.md` to 'v3.1.0' within
-the file (update the 'Document version' header line). Do NOT rename the
-file (filename rename creates churn for everyone with a stale link)." The
-filename `onde_technical_spec_v3.0.md` is preserved; the document version
-inside the file is the source of truth.
-
-**Per-prompt point-version churn rolled up here.** The pre-09.12-v2 Appendix D
-contained twelve per-prompt entries (v3.0 → v3.0.1 through v3.0.10 → v3.0.11)
-each replicating the per-prompt narrative also captured in
-`docs/SPEC_DECISIONS.md` and the per-repo commit history. Per the 09.12 v2
-Phase 4 user directive ("Replace the v3.0.x churn changelog entries in
-Appendix D with one cumulative v3.1.0 entry") those entries have been
-removed in favour of the consolidated narrative above; per-prompt evidence
-remains accessible via `docs/SPEC_DECISIONS.md` (D43–D52, D-CC, D48), the
-per-repo git history, and the `onde-verify-python/findings.md` closure log.
-
-**v3.1.0 → v3.1.1 (2026-05-09) — evidence summary presentation layer (prompt 09.17, D53)**
-
-Adds a presentation layer over the existing `.owp` verification: a parallel
-`EvidenceSummary` projection of `VerificationReport` for non-developer audiences
-(forensic accountants, attorneys, auditors), with HTML and PDF renderers, a
-`onde-verify --summary html|pdf|both` opt-in CLI flag, an upgraded
-`verify.aryamind.ma` browser surface that renders the same HTML inline post-
-verification with a `window.print()` Download-PDF button, and a proprietary
-`onde evidence-package` CLI for multi-file ZIP bundling with chain-of-custody
-metadata and optional custodian signing (software key or PKCS#11 via D52's
-`Pkcs11EventSigner`).
-
-**Open / proprietary boundary (D53.7).** Single-file evidence summary is open
-(Apache 2.0) — anyone should be able to produce that output from a `.owp` file.
-Multi-file bundling with metadata and custodian signing is proprietary
-(`onde-cli`) because it is operational work that benefits commercial customers.
-
-**No wire format change.** The `.owp` format and the verification semantics are
-unchanged — this is presentation-layer-only work. OWP_SPECIFICATION.md is bumped
-v1.1.1 → v1.1.2 only to reference the evidence summary as a legitimate verifier
-output mode (§7); the verification procedure bytes are unchanged so the
-cross-implementation harness (D-CC) continues to pass without modification.
-
-**Validation evidence.** onde-verify 145/145 tests (4 new CLI tests + 7 new
-evidence-package tests); onde-cli 84/84 (4 new evidence-package tests);
-onde-verify-wasm 11/11 Rust unit tests + 33/33 web static-asset smoke checks.
-Spotless and checkstyle clean across all repos.
-
-**Tag.** Not cut in 09.17. Tagging policy unchanged from 09.12 v2.
-
-**v3.1.3 → v3.1.4 (2026-05-10) — F-18 closure: aggregation.partial production wire-up (prompt 09.07.1.3, D44.8 + D44.9)**
-
-Closes the F-18 follow-up surfaced by 09.07.1.2 Phase 9 broader-codec
-re-audit. `AggregationPartialCodec` (`onde-protocol`) gains a
-production caller via the new `PartialAggregationEmitter` SPI in
-`io.onde.sdk.pro.aggregation`, the `DefaultPartialAggregationEmitter`
-production implementation, and the `AggregationProducerProcessor`
-wire-up that fires `emitPartial(...)` after every persisted checkpoint
-and once per replay during `recover()`. The default emitter routes
-through `OndeRuntime.emitLifecycle(...)` — the same seam D47.1c
-shipped for the F-16 closure — keeping all lifecycle event flows
-through one entry point.
-
-Two ordering rules locked at the spec level:
-
-* **D44.8 — checkpoint-then-emit.** `AggregationProducerProcessor`
-  calls `emitPartial(...)` ONLY AFTER `PartialAggregationStore.put(state)`
-  returns successfully. Emit failures log/meter and continue; the
-  checkpoint is the durable source of truth, the lifecycle event is
-  observation. Failure-mode contract identical to F-17 D50.7
-  (anchor emission) and F-16 D47.2c (consumer.error halt-asymmetry).
-
-* **D44.9 — restart-replay byte-determinism.** A restart that
-  re-loads the partial from RocksDB and re-emits via `recover()`
-  produces a byte-identical `AggregationPartial` proto payload to the
-  original emission. Determinism anchors on `aggregation_id` (from
-  `correlationKey()`), `received_hash` (from the just-arrived event
-  on the live path or the lex-sorted last folded input hash via the
-  new `PartialState.foldedInputHashes()` accessor on the recover
-  path), `waiting_for` (declared input order minus already-folded),
-  and `partial_state` (the internal `OndeEventCodec`-based on-disk
-  encoding from D44.5 — same codec, two transport layers).
-
-The on-disk checkpoint format from D44.5 is UNCHANGED — format
-version 1 stays. `PartialState.foldedInputHashes()` is an in-memory
-derived accessor; the hashes are reconstructable on decode because the
-full `OndeEvent` per slot was already encoded.
-
-`AggregationProducerProcessor.Builder.partialEmitter(...)` defaults to
-`PartialAggregationEmitter.noop()` for backward compat — pre-09.07.1.3
-call sites and tests continue to work without passing an emitter.
-
-**Validation.** `onde-sdk-java-pro` test count 153 → 157 (four new
-tests in `AggregationPartialEmissionTest` exercising the four
-contracts above); existing 153 tests stay green; F-16/F-17 wiring
-intact. No on-disk format change, no wire-format change to existing
-events, no cross-impl harness fixture refresh required.
-
-**Tag.** Not cut in 09.07.1.3. Tagging policy unchanged.
-
-**v3.1.4 → v3.1.5 (2026-05-11) — F-19 closure: witness-side anchor scaffolding removed (prompt 09.07.6, comprehensive production-wiring audit)**
-
-Closes the F-19 finding surfaced by the prompt 09.07.6 comprehensive
-production-wiring audit Phase 2. The witness-side D50 anchor
-scaffolding shipped in 09.14 Phase 4 (`AnchorEmitter`,
-`ChainHeadProvider`, `TsaClient`, `HttpTsaClient`,
-`TimeAnchorScheduler`, `TimeAnchoringConfig` — all under
-`io.onde.witness.core.anchor`) was declared as production-grade SPIs
-but never had production implementations and was never wired into
-`WitnessServerApplication.run(...)`. Same shape as the original F-17
-finding before D50.7 closed it on the Store side.
-
-Inspection during this audit established that wiring the witness-side
-scheduler is structurally blocked at the v0.1.0 OWP file format
-(`OWP_SPECIFICATION.md` v1.1.2): witness output files do NOT carry a
-per-leaf `schema_hash` field, so anchor leaves emitted into the
-Witness pipeline cannot be discovered by `OwpVerifier` or
-`Rfc3161AnchorVerifier` from a witness `.owp` file. The Witness model
-relies on file-level signatures over a Merkle tree of opaque payload
-leaves; the per-event `schema_hash` discriminator that lets the Store
-verifier recognise `EXTERNAL_TIME_ANCHOR` leaves does not exist on
-the witness path.
-
-Per the prompt 09.07.6 rule "either wire it or delete it", and given
-that wiring would require a non-trivial OWP format bump, the
-witness-side scaffolding was **deleted**. v0.1.0 anchoring ships only
-on the Store-side (D50.7) where it is end-to-end verifiable. The
-spec narrative in §2 was updated to read "periodic anchor scheduler
-in Store" (was "in Witness and Store") and to record the F-19
-deletion. Re-introduction is scheduled with a witness OWP format
-bump (post-MVP, customer-driven).
-
-**Files removed.**
-
-* `onde-witness/witness-core/src/main/java/io/onde/witness/core/anchor/` (entire package — 6 files: `AnchorEmitter`, `ChainHeadProvider`, `HttpTsaClient`, `TimeAnchorScheduler`, `TimeAnchoringConfig`, `TsaClient`).
-* `onde-witness/witness-core/src/test/java/io/onde/witness/core/anchor/TimeAnchorSchedulerTest.java`.
-* `time_anchoring` YAML stanza, `toTimeAnchoringConfig()` accessor, and `TimeAnchoringSection` / `TsaEndpointSection` records from `WitnessServerConfig`.
-* `time_anchoring` example block from `onde-witness/examples/sales-demo/witness-config.yaml`.
-
-**Validation.** `onde-witness` `mvn -pl witness-core,witness-server -am test` passes (40 + 32 tests, 1 SoftHSM environment-skip). No cross-repo references to the removed package remained — checked via `grep -rln "import io\.onde\.witness\.core\.anchor"` returning empty. Store-side anchoring (D50.7) untouched.
-
-**Tag.** Not cut in 09.07.6. Tagging policy unchanged.
-
-**v3.1.5 → v3.1.6 (2026-05-11) — D20 documentation closure (prompt 08.05 verification)**
-
-Closes the long-standing D20 carry-over (Apache `onde-sdk-java` /
-`onde-cli` depending on commercial `io.onde:store-server` at compile
-time) at the SPEC_DECISIONS layer. The boundary breach itself was
-resolved in two earlier prompts and re-verified clean during 08.05;
-this patch only updates `SPEC_DECISIONS.md` D20 from open to RESOLVED
-and bumps the spec version so the closure is auditable in the
-narrative.
-
-How D20 actually closed (recap, no new behaviour in this patch):
-
-1. **07.06 (SDK split, 2026-05-08)** moved `EventProducer` — the
-   wrapper that constructed and held
-   `io.onde.store.producer.ProducerContext` — from the Apache
-   `onde-sdk-java` to the proprietary `onde-sdk-java-pro`. After the
-   split, `onde-sdk-java-core` (Apache 2.0) has zero `io.onde.store.*`
-   imports and depends only on `ma.aryamind.onde:onde-protocol`
-   (re-verified via `mvn -o dependency:tree` during 08.05).
-2. **09.03 (LICENSE files, 2026-05-08)** flipped `onde-cli` from
-   Apache 2.0 to proprietary commercial per
-   `STRATEGY_DECISIONS.md` §S6. The CLI's continued direct
-   dependency on `io.onde:store-server` is now commercial →
-   commercial — internally consistent, no licence-boundary breach.
-
-Why no `ProducerContext` interface was extracted to `onde-protocol`
-(the original D20 plan): post-07.06 there is no Apache 2.0 caller to
-consume it, and `ProducerContext.open(...)` wires `SegmentManager`,
-`CasStore`, RocksDB, segment paths, and a `KeyPair` directly — a
-faithful interface would either omit the factory (forcing every
-caller through commercial constructors) or re-expose commercial
-types in the supposedly-Apache interface. Either path adds public
-API surface to `onde-protocol` for no consumer benefit. D41 / PO.03
-already narrowed `ProducerContext.segments()`'s return type to the
-new `SegmentDirectory` PUBLIC interface so even commercial-to-
-commercial callers do not see internal `SegmentManager` types in
-PUBLIC method signatures.
-
-**Validation.** Tests re-run during 08.05: `onde-sdk-java`
-(28 / 28, 3 SoftHSM environment-skips), `onde-cli` (84 / 84, 1
-skip), `onde-sdk-java-pro` (157 / 157), `onde-store` test counts
-unchanged. `mvn -o dependency:tree` in `onde-sdk-java`: no
-`io.onde:store-server` in the tree.
-
-**Files changed.** `onde/docs/SPEC_DECISIONS.md` (D20 RESOLVED block
-added; original observation retained as historical record),
-`onde/docs/onde_technical_spec_v3.0.md` (this entry + version
-header),
-`onde/docs/findings.md` (08.05 closure record). No code changes
-in any of the nine repos — D20 was already structurally closed by
-07.06 + 09.03. D6-FINDING-1 (the second item the 08.05 prompt
-contemplated) was already RESOLVED at PO.03 / D41 (2026-05-08); no
-further action required for D6 in this patch.
-
-**Tag.** Not cut in 08.05. Tagging policy unchanged.
 
 ---
 
