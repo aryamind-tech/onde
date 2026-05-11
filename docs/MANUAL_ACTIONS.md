@@ -417,28 +417,68 @@ Aware-of items the operator should know about, **not blocking launch**:
 
 ## 17. Master sequencing
 
-The recommended order to work through this document:
+Work through the stages in order. Items within a stage can run in
+parallel unless noted.
 
-1. **§1** — Pkcs11 visibility decision (small, blocks nothing else but
-   should land before pushes).
-2. **§2** — Push to remotes per `push-checklist.md` (gates everything
-   downstream).
-3. **§3** — Spec tag (after §2 + §6 RC1 dry-run).
-4. **§7, §8, §9** — License + cosign + GPG + S3 + GHCR + telemetry
-   infrastructure (parallelizable; can run in any order).
-5. **§5** — verify.onde.io deployment (independent; can run alongside
-   §7-§9).
-6. **§6** — Maven Central RC1 dry-run (after §2 push completes).
-7. **§10** — K8s integration test plan execution + CI wire-up.
-8. **§11** — Performance baselines on real hardware.
-9. **§12** — Marketing site deployment (Phase 1 minimal first).
-10. **§13** — Customer onboarding kickoff (legal review + insurance +
-    first warm outreach).
-11. **§6 again** — Maven Central 0.1.0 GA release (the irreversible
-    promotion).
-12. **§14** — Time-anchoring TSA per-customer config (per pilot, not
-    pre-launch).
-13. **§15-16** — Iteration on docs + finding tracking.
+### Stage A — Decisions + infrastructure + push (gates everything)
+
+1. **§1** — Pkcs11 visibility: ACCEPTED via LAUNCH.01 v2 Phase 1.
+   F-19 closure recorded in findings.md.
+2. **§2-prep** — GitHub Packages snapshot repository setup
+   (LAUNCH.01 v2 Phase 2). Snapshot-publish workflows on 5 publisher
+   repos (onde-protocol, onde-sdk-java, onde-store, onde-sdk-java-pro,
+   onde-verify) plus `<repositories>` entries in every consumer pom.
+   Without this, downstream CI cannot resolve `0.1.0-SNAPSHOT`.
+3. **§2** — Push 137+ commits across 10 repos in dependency order per
+   `push-checklist.md`. Strict order: onde-protocol → onde-sdk-java →
+   onde-store → onde-sdk-java-pro → terminal consumers → onde meta-repo
+   last. Wait for snapshot-publish workflow green per publisher before
+   pushing the next downstream repo.
+4. **§3** — Spec tag promotion (`spec-v3.0`, NOT v3.1.x). Spec stayed
+   at v3.0 baseline per LAUNCH.01 v2 Phase 0; decision history is in
+   Appendix D. Tag after §2 push completes and after §6 RC1 dry-run.
+
+### Stage B — Infrastructure (parallelizable, after Stage A)
+
+5. **§7** — License key infrastructure (Aryamind license-issuance
+   keypair + license-public-key PEM replacement in Witness + Store
+   resources).
+6. **§8** — Private container delivery (cosign keypair, GPG release
+   key, S3 release storage, private GHCR org). Channel A + B per D55.
+7. **§9** — Telemetry endpoint provisioning.
+
+### Stage C — Validation (gates Stage E)
+
+8. **§5** — `verify.onde.io` static-site deployment (Cloudflare Pages,
+   DNS, secrets binding, first deploy + browser-devtools verification).
+9. **§10** — K8s integration test plan execution on Rancher Desktop
+   plus CI wire-up via `kind`.
+10. **§11** — Performance baselines on representative cloud hardware;
+    commit `microbench.json` baseline for regression CI.
+11. **§6** (RC1 dry-run portion) — Sonatype OSSRH RC1 staging for
+    onde-protocol + onde-verify + onde-sdk-java-core. Inspect, drop.
+    Proves the pipeline without committing 0.1.0.
+
+### Stage D — Customer-facing readiness
+
+12. **§12** — Marketing site deployment (Phase 1 minimal first; Phase 2
+    after Stage E green).
+13. **§13** — Customer onboarding kickoff: legal review of contract
+    templates, E&O insurance, first warm-network outreach.
+
+### Stage E — GA RELEASE (irreversible)
+
+14. **§6** (GA portion) — Maven Central 0.1.0 promotion for the three
+    open-layer artifacts. Wait for search.maven.org sync (~4 hours);
+    verify resolvability from a fresh Maven project. **No rollback
+    after this step.**
+
+### Stage F — Launch + first pilot
+
+15. **§14** — Time-anchoring TSA per-customer config (during each
+    pilot kickoff, not pre-launch).
+16. **§15** — Documentation refinements after each pilot.
+17. **§16** — Outstanding deferred-finding tracking (F-7).
 
 ---
 
