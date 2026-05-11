@@ -1,0 +1,136 @@
+{
+  "title": "Soak Overview",
+  "uid": "soak-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "JVM heap (after GC)",
+      "id": 1,
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "jvm_memory_used_bytes{target=\"onde\",area=\"heap\"}",
+          "legendFormat": "heap {{id}}"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "bytes"}}
+    },
+    {
+      "type": "timeseries",
+      "title": "JVM GC pause (p99)",
+      "id": 2,
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "jvm_gc_pause_seconds_max{target=\"onde\"}",
+          "legendFormat": "{{action}}"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "s"}}
+    },
+    {
+      "type": "timeseries",
+      "title": "File descriptors (process)",
+      "id": 3,
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "process_open_fds{target=\"onde\"}",
+          "legendFormat": "onde fds"
+        },
+        {
+          "expr": "process_max_fds{target=\"onde\"}",
+          "legendFormat": "onde fds limit"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Disk usage — data partition",
+      "id": 4,
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "100 * (1 - node_filesystem_avail_bytes{target=\"host\",mountpoint=~\"/var/lib/onde.*|/data.*\"} / node_filesystem_size_bytes{target=\"host\",mountpoint=~\"/var/lib/onde.*|/data.*\"})",
+          "legendFormat": "{{mountpoint}}"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "percent", "max": 100, "min": 0}}
+    },
+    {
+      "type": "timeseries",
+      "title": "Onde — segment count",
+      "id": 5,
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "onde_segment_count{target=\"onde\"}",
+          "legendFormat": "segments"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Onde — TSA anchors (24h)",
+      "id": 6,
+      "gridPos": {"x": 12, "y": 16, "w": 6, "h": 8},
+      "targets": [
+        {
+          "expr": "increase(onde_anchor_total{target=\"onde\"}[24h])",
+          "legendFormat": "anchors / 24h"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Onde — errors (24h)",
+      "id": 7,
+      "gridPos": {"x": 18, "y": 16, "w": 6, "h": 8},
+      "targets": [
+        {
+          "expr": "increase(onde_errors_total{target=\"onde\"}[24h])",
+          "legendFormat": "errors / 24h"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Producer-perceived throughput",
+      "id": 8,
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "rate(onde_events_total{target=\"onde\"}[1m])",
+          "legendFormat": "events/s"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Host load average (1m / 5m / 15m)",
+      "id": 9,
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8},
+      "targets": [
+        {
+          "expr": "node_load1{target=\"host\"}",
+          "legendFormat": "1m"
+        },
+        {
+          "expr": "node_load5{target=\"host\"}",
+          "legendFormat": "5m"
+        },
+        {
+          "expr": "node_load15{target=\"host\"}",
+          "legendFormat": "15m"
+        }
+      ]
+    }
+  ]
+}

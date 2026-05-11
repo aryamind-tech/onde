@@ -1,0 +1,33 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    deployment: soak-test
+
+scrape_configs:
+  # Onde process (Witness or Store) — assumes the operator pointed the
+  # JVM at port 9090 for its Micrometer/Prometheus endpoint. Adjust the
+  # target if your soak config uses a different port.
+  - job_name: 'onde'
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - host.docker.internal:9090
+        labels:
+          target: onde
+
+  # node_exporter running on the host (NOT in compose — see README).
+  - job_name: 'node'
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - host.docker.internal:9100
+        labels:
+          target: host
+
+  # Prometheus itself, for ground-truth scrape-health visibility.
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          target: prometheus

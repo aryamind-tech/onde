@@ -622,6 +622,95 @@ testing + emergency offline issuance.
 
 ---
 
+## 11.5. Sustained-load soak testing
+
+**Prompt:** LAUNCH.05 (this prompt).
+
+**Rationale:** Evidence-grade positioning targeting forensic accounting,
+regulated finance, and supply-chain compliance buyers — "how long have
+you run this continuously?" is the question they will ask. Short-burst
+integration tests (§10 K8s) and JMH/component benchmarks (§11) cover
+correctness + peak throughput; neither catches memory leaks, file
+descriptor leaks, Chronicle Queue segment-count drift, TSA anchor
+cadence across days, disk fill behaviour, or restart recovery at the
+F-7 upper-bound segment size.
+
+**Code shipped:**
+- `onde/docs/test-plans/soak/` — full plan + orchestration + observability
+- `scenarios/{01-baseline-24h, 02-restart-recovery-128mib, 03-disk-pressure, 04-tsa-anchor-cadence, 05-segment-rotation, 06-replication-catchup}.md`
+- `orchestration/{driver.sh, load-generator.py, failure-injector.sh}` —
+  shell + Python (kafka-python / requests) primitives
+- `observability/docker-compose.yml` — Prometheus + Grafana, with
+  provisioned datasource and a one-panel Soak Overview dashboard
+- `expected-metrics/{baseline-24h.yml, thresholds.yml}` — placeholder
+  shapes; operator fills with real numbers after the first run
+
+**Operator actions:**
+
+1. **Pre-pilot acceptance bar — MANDATORY before first pilot:**
+   - Scenario 01 — 24h baseline sustained load. Capture
+     `expected-metrics/baseline-24h.yml` from the driver output;
+     commit it as the canonical baseline. Subsequent runs diff against
+     it.
+   - Scenario 02 — restart recovery at 128 MiB segment upper bound.
+     Validates the F-7 deferral premise (~100 ms p50 restart). If p99
+     exceeds 200 ms on representative hardware, the F-7 customer-signal
+     trigger is met and Merkle checkpointing (D43.4 future work) moves
+     onto the v0.1.x roadmap.
+
+2. **Pre-first-paid-customer acceptance bar — recommended:**
+   - Scenario 01 extended to 72h.
+   - Scenarios 03 — 05 all green (disk pressure, TSA cadence, segment
+     rotation). 03 and 05 can overlap with the extended 01 run.
+
+3. **Host preparation** (`onde/docs/test-plans/soak/README.md`):
+   - Dedicated Linux host, ≥ 8 GiB RAM, ≥ 100 GiB free disk on
+     `/var/lib/onde`. Avoid sharing with anything that swaps memory or
+     fights for FDs.
+   - Install node_exporter on the host (NOT in compose); confirm
+     `curl 127.0.0.1:9100/metrics | head` returns Prometheus text.
+   - Bring up Prometheus + Grafana:
+     `cd onde/docs/test-plans/soak/observability && docker compose up -d`.
+     Grafana on http://127.0.0.1:3000, default `admin`/`admin`; change
+     immediately.
+
+4. **Run the driver** (per scenario):
+   ```bash
+   cd onde/docs/test-plans/soak/orchestration
+   ./driver.sh \
+       --scenario baseline-24h \
+       --target witness \
+       --rate 1000 \
+       --payload-bytes 1024 \
+       --duration 86400 \
+       --metrics-out /tmp/soak-baseline-$(date -u +%Y%m%dT%H%M%SZ).yml
+   ```
+   Recommended: `nohup` or run inside `tmux`/`screen` so an SSH
+   disconnect doesn't kill the run.
+
+5. **Review + commit the metrics** after a healthy run:
+   - Inspect `/tmp/soak-<scenario>-<ts>.yml`. Sanity-check trend lines
+     in Grafana against the YAML's final snapshot.
+   - Replace the corresponding `expected-metrics/baseline-*.yml`
+     placeholder with the real numbers.
+   - Commit. Subsequent runs diff against the committed baseline.
+
+6. **Iterate** — the driver + load generator + failure injector are
+   staging infrastructure, not production code. The first real run
+   will surface rough edges; tweak the scripts and re-commit. The
+   scenarios doc shape is the load-bearing artifact for customer
+   conversations.
+
+**Out of scope for this MANUAL_ACTIONS entry:**
+
+- Cluster-wide chaos engineering (combined failure scenarios — separate
+  workstream, post v0.1.x).
+- Performance regression CI infrastructure that diffs new soak runs
+  against the committed baseline (a `compare-metrics.py` script is
+  v0.1.x follow-up; manual diff suffices for the first runs).
+
+---
+
 ## 12. Marketing site deployment
 
 **Prompt:** 18 (10.01 marketing site).
@@ -806,15 +895,20 @@ Stage B is **code-side complete** as of 2026-05-11 (see also
 
 ### Stage C — Validation (gates Stage E)
 
-8. **§5** — `verify.onde.io` static-site deployment (Cloudflare Pages,
-   DNS, secrets binding, first deploy + browser-devtools verification).
+8. **§5** — `verify.aryamind.ma` static-site deployment (Cloudflare
+   Pages, DNS, secrets binding, first deploy + browser-devtools
+   verification).
 9. **§10** — K8s integration test plan execution on Rancher Desktop
    plus CI wire-up via `kind`.
 10. **§11** — Performance baselines on representative cloud hardware;
     commit `microbench.json` baseline for regression CI.
-11. **§6** (RC1 dry-run portion) — Sonatype OSSRH RC1 staging for
-    onde-protocol + onde-verify + onde-sdk-java-core. Inspect, drop.
-    Proves the pipeline without committing 0.1.0.
+11. **§11.5** — Sustained-load soak. Scenario 01 (24h baseline) +
+    Scenario 02 (restart recovery at 128 MiB upper bound) are the
+    pre-pilot acceptance bar. Plan + orchestration + observability
+    at `docs/test-plans/soak/`.
+12. **§6** (RC1 dry-run portion) — Sonatype Central Portal RC1
+    staging for onde-protocol + onde-sdk-java + onde-verify.
+    Inspect, drop. Proves the pipeline without committing 0.1.0.
 
 ### Stage D — Customer-facing readiness
 

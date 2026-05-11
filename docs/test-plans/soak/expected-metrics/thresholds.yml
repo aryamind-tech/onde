@@ -1,0 +1,36 @@
+# Generic acceptance thresholds applied to every soak run, regardless
+# of scenario. These are the LAUNCH-BLOCKING bars; scenario-specific
+# acceptance criteria in scenarios/*.md add further bars on top.
+#
+# Treat these as conservative starting points. Tighten over time as
+# operator gains familiarity with the platform's healthy ranges.
+
+schema_version: 1
+
+# Memory + GC
+jvm_heap_end_vs_start_ratio_max: 1.25
+jvm_heap_trend_monotonic_hours_max: 4       # heap rising for >4h = leak
+jvm_gc_pause_p99_seconds_max: 0.100
+jvm_gc_pause_max_seconds: 0.500             # any single pause above = investigate
+
+# File descriptors
+process_open_fds_end_vs_start_ratio_max: 1.10
+process_open_fds_trend_monotonic_hours_max: 4
+
+# Disk
+disk_growth_vs_event_count_tolerance_pct: 5  # actual vs expected (events × bytes)
+disk_partial_segment_files_max: 0            # any partial segment file = fail
+
+# Onde domain counters
+anchor_count_per_24h_min: 1                  # at least one anchor per 24h window
+segment_index_gaps_max: 0
+segment_index_monotonic_required: true
+
+# Throughput
+producer_throughput_vs_input_min_ratio: 0.95  # sustained drop below = backpressure leak
+
+# Errors
+error_signatures_repeating_max: 0             # one-off network blips OK; repeating = fail
+
+# Process health
+process_restart_unexpected_count_max: 0

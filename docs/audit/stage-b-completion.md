@@ -36,6 +36,7 @@ Companion docs:
 | MANUAL_ACTIONS.md rewrites | DONE | `onde/docs/MANUAL_ACTIONS.md` §5/§6/§8/§9/§12/§17 + LAUNCH.04 §0/§1/§2/§3/§7/§8.2 accuracy sweep | `onde@ee10626, 5e6fbbd, 9d08bad, 10ff760, 794e50b, d05327d, 63c56b9, 0c2305e` |
 | push-checklist Stage B closeout section | DONE | `onde/docs/audit/push-checklist.md` — per-repo push order + pre-/post-push verification | `onde@874161e` |
 | pre-launch-checklist Stage C/D gates | DONE | `onde/docs/pre-launch-checklist.md` — §6.0 K8s + perf + Pages deploy gates, §12 E&O insurance, §18 split into Stage A/B/operator queues | `onde@98d950e` |
+| §11.5 sustained-load soak environment | DONE | `onde/docs/test-plans/soak/{README.md, scenarios/, orchestration/{driver.sh, load-generator.py, failure-injector.sh}, observability/docker-compose.yml + Prometheus + Grafana, expected-metrics/}` — 6 scenarios, configurable rate/payload/duration driver, failure injectors (SIGKILL / disk-fill / net-partition with safety guards), local observability stack with provisioned Soak Overview dashboard, placeholder baseline-24h.yml + thresholds.yml. Operator's first 24h run produces the real baseline. | `onde@<this commit>` |
 
 **Local-verify status (LAUNCH.04 Phase 2, 2026-05-11):**
 
@@ -124,6 +125,10 @@ facing channels).
 - §11 JMH microbenchmarks + component + E2E benchmarks on
   representative cloud hardware; `microbench.json` baseline
   committed for the regression CI workflow.
+- §11.5 sustained-load soak — minimum scenario 01 (24h baseline) +
+  scenario 02 (restart recovery at 128 MiB upper bound) before first
+  pilot. Capture `soak/expected-metrics/baseline-24h.yml` from the
+  first healthy run.
 - §6 RC1 dry-run via `maven-central-deploy.yml` on the 3 publishers
   (`dry_run=true`, then DROP the deployment in the Central Portal UI).
 

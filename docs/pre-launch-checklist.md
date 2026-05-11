@@ -212,6 +212,26 @@ Performance baselines (benchmarks ship at
 - [ ] E2E pipeline benchmark (Kafka + Witness + Verify Job) run at
       least once; `onde-witness/benchmarks/e2e/` outputs captured
 
+Sustained-load soak (plan + orchestration at
+`onde/docs/test-plans/soak/`). **Pre-pilot acceptance bar:**
+
+- [ ] **Scenario 01** — 24h baseline sustained load on a dedicated
+      host. Capture `soak/expected-metrics/baseline-24h.yml` and
+      commit. Heap / FD / disk-growth trend lines stay within the
+      acceptance bars in `soak/scenarios/01-baseline-24h.md`.
+- [ ] **Scenario 02** — restart recovery at 128 MiB segment upper
+      bound. 10-iteration p50 ≤ 100 ms, p99 ≤ 200 ms. Validates the
+      F-7 deferral premise (D43.4).
+
+**Pre-first-paid-customer (recommended):**
+
+- [ ] Scenario 01 extended to 72h.
+- [ ] Scenario 03 — disk pressure 80% / 90% / 95% checkpoints.
+- [ ] Scenario 04 — TSA anchor cadence across 72h, with FreeTSA →
+      DigiCert failover exercised.
+- [ ] Scenario 05 — segment rotation under sustained load (overlaps
+      with 01).
+
 Customer-facing demo surface:
 
 - [ ] `verify.aryamind.ma` (or `verify.onde.io`) Cloudflare Pages
@@ -655,6 +675,8 @@ each entry below cross-references the section there.
 | K8s CI workflow green via `kind` | §10 |
 | JMH microbenchmarks run + `microbench.json` baseline committed | §11 |
 | Component + E2E benchmarks run + real numbers in `docs/performance.md` | §11 |
+| Soak scenario 01 (24h baseline) + baseline-24h.yml committed | §11.5 |
+| Soak scenario 02 (restart recovery at 128 MiB upper bound) — F-7 deferral validation | §11.5 |
 | Sonatype Central Portal RC1 staging dry-run + DROP for 3 publishers | §6 step 4 |
 | First Cloudflare Pages deploy of `site/` and `onde-verify-wasm/web/` lands green | §5 + §12 |
 

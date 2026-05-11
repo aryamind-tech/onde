@@ -1,0 +1,48 @@
+# Scenario 01 baseline — PLACEHOLDER.
+#
+# The operator's first 24h soak fills this in with real numbers.
+# Until then, the values below are nominal targets only — DO NOT
+# treat them as validated.
+#
+# Schema is locked. Field names match the keys emitted by
+# orchestration/driver.sh so a future compare-metrics.py can diff
+# field-by-field.
+
+scenario: baseline-24h
+schema_version: 1
+status: placeholder       # change to "validated" after first real run
+
+# Wall-clock duration of the run; final value should be ≥ 86400.
+duration_secs: 86400
+
+# Host snapshot at run end. Replace with real numbers.
+host:
+  disk_used_pct_end: null
+  disk_free_kb_end: null
+  mem_used_kb_end: null
+  fds_open_end: null
+  load_avg_1m_end: null
+
+# Onde-process metric end-of-run / summary stats. Replace with real
+# numbers. The driver YAML output uses the same field names; copy
+# the `tN:` block from the driver output and paste here.
+onde:
+  jvm_heap_bytes_end: null
+  process_open_fds_end: null
+  jvm_gc_pause_seconds_max: null      # max over the run
+  onde_anchor_total_end: null
+  onde_segment_count_end: null
+
+# Per-metric trend deltas (end vs t=0). The acceptance bar in
+# scenarios/01-baseline-24h.md is expressed in terms of these ratios.
+deltas:
+  jvm_heap_end_vs_start_ratio: null         # acceptance: ≤ 1.25
+  process_open_fds_end_vs_start_ratio: null # acceptance: ≤ 1.10
+  segment_count_growth_per_hour: null
+
+# Acceptance verdict — operator sets this manually after review.
+acceptance: pending       # pending | pass | fail
+notes: |
+  (Operator notes from first run go here — hardware spec, network
+  notes, anomalies, etc. Future runs compare against this for
+  context.)
