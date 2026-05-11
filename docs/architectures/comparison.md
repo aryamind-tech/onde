@@ -4,6 +4,21 @@ Side-by-side comparison of the three Onde deployment modes. Use the
 [which-mode flowchart](which-mode.md) to pick a starting point; this matrix is the
 detail behind it.
 
+## Sales-motion mapping
+
+The three deployment modes correspond directly to the dual-pitch sales motion locked in
+[STRATEGY_DECISIONS.md S12 + S20](../STRATEGY_DECISIONS.md):
+
+| Mode               | Sales pitch                       | Customer profile                                                    |
+|--------------------|-----------------------------------|---------------------------------------------------------------------|
+| Augmentation       | **Witness wedge**                 | Existing event infra (Kafka), need cryptographic anchoring of those streams to produce evidence-grade `.owp` for fraud investigation / audit defense. v0.1.0 default. |
+| Full               | **Store wedge**                   | Greenfield, want native verifiable storage with chain-source ordering and lineage. |
+| Verification-Only  | **Open layer (no commercial pitch)** | Auditor / regulator / counterparty receiving `.owp` from a producer. Trust-anchor for the dual-pitch; Apache 2.0 only. |
+
+Both wedges instantiate the same evidence-infrastructure platform identity (S1) for
+two different deployment shapes; the surface positioning is *fraud-investigation
+evidence + audit defense with insider-threat resilience* per S5.
+
 ## Capability comparison
 
 | Capability                              | [Augmentation](augmentation.md) | [Full](full.md)              | [Verification-Only](verification-only.md) |
@@ -17,10 +32,27 @@ detail behind it.
 | Exactly-once aggregation                 | ❌                              | ✅ (`@OndeAggregationProducer`) | n/a                                     |
 | Queryable history                        | ❌ (Kafka retention)            | ✅                           | n/a                                        |
 | On-demand `.owp` generation for arbitrary range | ❌ (rotation-bound)         | ✅ (`onde witness` CLI)      | n/a                                        |
+| External time anchoring (RFC 3161 TSA), default-enabled | ❌ removed in v0.1.0 per [D50.13](../SPEC_DECISIONS.md) | ✅ Store-side via [D50.7-D50.12](../SPEC_DECISIONS.md) (FreeTSA primary + DigiCert fallback @ 24h) | ✅ verifies anchors on received `.owp` (Java verifier authoritative for full RFC 3161) |
 | Application changes required             | none                            | SDK integration              | none                                       |
 | Customer-facing infrastructure to run    | Witness pods only               | Store cluster + SDK in apps  | none                                       |
 | Apache 2.0 only                          | ❌ (Witness is commercial)      | ❌ (Store is commercial)     | ✅                                         |
 | Vendor relationship required             | yes (Witness license)           | yes (Store license)          | no                                         |
+
+## Verifier-roles matrix (per spec §7.3)
+
+All three modes ultimately produce or consume `.owp` files that get verified somewhere.
+Choosing the right verifier for the job is the operator's decision; spec §7.3 locks
+distinct roles for the three implementations:
+
+| Verifier                           | Role           | Use in Augmentation               | Use in Full                       | Use in Verification-Only          |
+|------------------------------------|----------------|-----------------------------------|-----------------------------------|-----------------------------------|
+| Java (`onde-verify`)               | AUTHORITATIVE  | Customer auditor verifies `.owp` for evidence | Customer auditor verifies on-demand `.owp` from `onde witness` CLI; full RFC 3161 TSA verification | **Default for all evidence work** |
+| Python (`onde-verify-python`)      | REFERENCE      | Validation-gate only              | Validation-gate only              | Validation-gate only — not customer-facing |
+| WASM (`verify.aryamind.ma`)        | DEMO           | Sales / spot-check                | Sales / spot-check                | Ad-hoc browser confirmation; **NOT for evidence** (narrower crypto scope; surfaces `EXTERNAL_TIME_ANCHOR_INVALID` for real TSA tokens) |
+
+The cross-impl conformance harness asserts byte-identical PASS/FAIL across all three
+implementations on the documented corpus; the WASM demo's narrower RFC 3161 surface is
+the documented intentional divergence (D-WASM-3).
 
 ## Integration effort
 

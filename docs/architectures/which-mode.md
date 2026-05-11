@@ -3,6 +3,12 @@
 Three short questions that pick the starting mode for your context. Read the comparison
 matrix and the per-mode docs after for the detail.
 
+**Underlying frame.** Onde is evidence infrastructure for the moment something goes
+wrong: *fraud-detection systems tell you something suspicious happened; Onde helps
+prove what actually happened*. The two commercial modes — Augmentation (Witness wedge)
+and Full (Store wedge) — are two shapes of that same value proposition; the
+Verification-Only mode is the open Apache 2.0 surface on which both rest.
+
 ## Question 1 — Producing or verifying?
 
 **Are you producing events that need to be verifiable, or only verifying events you've
@@ -73,6 +79,28 @@ Mode](full.md)** is the design fit even if integration cost is higher.
 If you're an audit firm or regulator on the receiving side, **[Verification-Only
 Mode](verification-only.md)** is the entire fit and there is no upsell — Aryamind has
 no commercial relationship in that mode by design.
+
+## Per-mode details that may sway the choice
+
+Two small but important footguns:
+
+- **External time anchoring (third-party RFC 3161 TSA proof of "this happened by
+  time T") is shipped only on the Store-side path in v0.1.0** (per
+  [SPEC_DECISIONS.md D50.7-D50.13](../SPEC_DECISIONS.md)). Store-side anchoring is
+  default-enabled with FreeTSA primary + DigiCert fallback @ 24h cadence; operators
+  opt out explicitly. Witness-side anchoring was removed for v0.1.0 (D50.13) because
+  the v1.1.2 OWP file format does not carry a per-leaf schema-hash discriminator the
+  verifier needs. If third-party time attestation on the chain itself is a hard
+  requirement, that pushes you toward **Full Mode**; if it is nice-to-have, you can
+  layer it at the storage tier in Augmentation Mode (write-once object store with
+  TSA-signed object timestamps).
+
+- **For evidence work — fraud investigation, formal audit, regulatory filing, dispute
+  resolution — verification goes through the Java verifier** (`ma.aryamind.onde:
+  onde-verify`), per spec §7.3. The browser tool at `verify.aryamind.ma` is a demo for
+  ad-hoc spot-checks and intentionally has a narrower crypto surface. Plan your audit
+  workflow around the Java CLI from day one; the browser tool is a complement, not a
+  substitute.
 
 ## See also
 

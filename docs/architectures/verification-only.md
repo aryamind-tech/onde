@@ -4,6 +4,47 @@ Onde Verify integrated into the customer's audit / compliance / dispute-resoluti
 workflow. No Onde generation infrastructure deployed; the customer is a downstream
 consumer of `.owp` files received from a counterparty.
 
+## Positioning — independent verification, no vendor relationship required
+
+Verification-Only Mode is the **Apache 2.0 only** tier: zero commercial Onde
+components, zero infrastructure, zero ongoing relationship with Aryamind. It exists
+because the entire commercial pitch of [Augmentation Mode](augmentation.md) (Witness
+wedge) and [Full Mode](full.md) (Store wedge) collapses if customers must trust
+Aryamind's interpretation of every cryptographic claim. The two-layer license gradient
+([STRATEGY_DECISIONS.md S5.1](../STRATEGY_DECISIONS.md)) splits the verification path
+(Apache 2.0, free, forkable, replaceable) from the generation path (proprietary
+commercial), and Verification-Only Mode is what the open layer looks like in
+production deployment.
+
+This mode is the trust-anchor for the dual-pitch sales motion: when a Witness or Store
+prospect asks *"what happens if Aryamind disappears?"*, the answer is **Verification-
+Only Mode** — historical `.owp` files remain verifiable forever using software the
+customer already controls.
+
+## Verifier roles (per spec §7.3)
+
+Onde ships **three** verifier implementations. They are NOT interchangeable substitutes
+— each has a defined role, and choosing the right one for the job is a Verification-
+Only Mode operator's first decision:
+
+| Verifier                    | Role          | Repository / artefact                    | When to use                                                                                          |
+|-----------------------------|---------------|------------------------------------------|------------------------------------------------------------------------------------------------------|
+| **Java verifier**           | AUTHORITATIVE | `ma.aryamind.onde:onde-verify` (Maven Central) + shaded CLI jar (GitHub Releases) + GraalVM native-image binary | **All evidence work** — fraud investigation, regulatory filing, formal audit defense, dispute resolution. Full feature surface (every spec §4-§9 section), full RFC 3161 TimeStampToken cryptographic verification (TSA signature + CMS cert chain). |
+| **Python verifier**         | REFERENCE     | `aryamind-tech/onde-verify-python` (validation-gate test artefact, not a customer-facing product) | Cross-implementation conformance only — exists so the spec stays implementable. The very fact that two independent implementations agree byte-for-byte on the corpus is the core conformance evidence. |
+| **WASM verifier**           | DEMO          | `verify.aryamind.ma` (browser, drag-and-drop, no install, no upload) | Ad-hoc spot-checks, sales demos, "show me a `.owp` is intact" interactions. **NOT for evidence work** — full RFC 3161 cryptographic verification is intentionally out of scope (D-WASM-3); the WASM verifier surfaces `EXTERNAL_TIME_ANCHOR_INVALID` for real TSA-signed tokens and directs the operator to the Java verifier. |
+
+The cross-impl conformance harness asserts byte-for-byte identical PASS/FAIL outcomes
+across all three implementations on the documented corpus (28 single/multi-segment
+fixtures + multi-party + anchor cross-impl vectors). Where the WASM demo's narrower
+crypto surface produces an `EXTERNAL_TIME_ANCHOR_INVALID` verdict that Java would
+resolve to a TSA-signed `VERIFIED`, that divergence is by design and is documented in
+the verdict's reason string.
+
+**The rule for an audit firm:** start with the Java verifier. The WASM tool exists for
+the moments when an auditor wants to confirm *something* in their browser without
+installing anything; the moment the verification result becomes evidence, switch to
+Java.
+
 ## Who this is for
 
 - **Audit firms** receiving `.owp` files from auditees as evidence in a regulatory
@@ -165,10 +206,23 @@ the relationship). Pin the public key on your side; the verifier confirms each `
 was signed by the pinned key.
 
 **Q: Is the browser verifier as trustworthy as the CLI?**
-A: Both compile from the same canonical OWP specification. The browser verifier
-(WebAssembly) and the Java CLI must produce byte-identical PASS/FAIL outcomes for the
-spec test vectors — this is enforced by a CI cross-compatibility check that fires on
-every release. Both tools verify locally without uploading the file.
+A: Both compile from the same canonical OWP specification and the cross-impl
+conformance harness enforces byte-identical PASS/FAIL on the documented fixture corpus.
+However, per spec §7.3 the **Java CLI is the authoritative verifier** and the **WASM
+browser tool is a demo** with intentionally narrower crypto scope. For evidence work
+(fraud investigation, regulatory filing, formal audit, dispute resolution), use the
+Java CLI. The browser tool is for spot-checks and demonstrations; it surfaces
+`EXTERNAL_TIME_ANCHOR_INVALID` for real RFC 3161 TSA-signed tokens and directs the
+operator to the Java verifier for full anchor verification. Both tools verify locally
+without uploading the file.
+
+**Q: When would I use the Python verifier?**
+A: You generally wouldn't, as a customer. `onde-verify-python` is the validation-gate
+test artefact — it exists to keep the spec implementable by forcing two independent
+implementations to agree byte-for-byte on the conformance corpus. It is not packaged
+for customer consumption (no PyPI release, no CLI binary). If you have a Python audit
+toolchain and want native Python access, raise that as a customer signal — a
+customer-grade Python SDK is post-MVP and ships only behind explicit demand.
 
 ## Reference deployment
 

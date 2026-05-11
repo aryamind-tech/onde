@@ -3,6 +3,24 @@
 Onde Witness produces verifiable proofs from your existing event streams. Your event
 infrastructure stays unchanged.
 
+## Positioning — fraud-investigation evidence + audit defense
+
+This is the **Witness wedge** of the Onde commercial offering (per
+[`STRATEGY_DECISIONS.md` S12 + S20](../STRATEGY_DECISIONS.md)). The differentiation
+sentence: *fraud-detection systems tell you something suspicious happened; Onde helps
+prove what actually happened.* Augmentation Mode is the v0.1.0 default for prospects who
+already have a working event infrastructure (Kafka, Kinesis, Pulsar, similar) and need
+to add **cryptographic anchoring of those streams to produce tamper-evident, evidence-
+grade `.owp` files** for fraud investigation, dispute resolution, and audit defense.
+Insider-threat resilience — the property that the operator running the system cannot
+backdate or alter records without leaving a cryptographic break — is the differentiator
+from existing detection and audit tooling.
+
+The pilot pitch is concrete: *one week, one Kafka topic, deliver a `.owp` file your
+auditor can verify with the open-source CLI on their own laptop.* See
+[`STRATEGY_DECISIONS.md` S5 / S5.1](../STRATEGY_DECISIONS.md) for the surface-language
+rules that govern this positioning.
+
 ## Who this is for
 
 Organisations that:
@@ -30,6 +48,15 @@ This is the most common deployment pattern and the v1 default for most pilots.
   aggregation, causal-ordering enforcement live in Full Mode (Onde Store), not here
 - **Recovery from source-side data loss** — if Kafka loses data before Witness reads it,
   the proof shows what Witness saw, not what was lost
+- **External time anchoring on the witness path in v0.1.0** — per
+  [SPEC_DECISIONS.md D50.13](../SPEC_DECISIONS.md), Witness-side anchor scaffolding was
+  removed for v0.1.0 because the v1.1.2 OWP file format does not carry the per-leaf
+  schema-hash discriminator the verifier needs to surface anchors from a Witness file.
+  External time anchoring ships **only on the Store-side path** (D50.7) in v0.1.0;
+  Witness customers who need third-party time attestation use a complementary mechanism
+  (e.g., archive `.owp` files into a write-once store with a TSA-signed object timestamp
+  at the storage layer). Witness-side anchoring returns post-MVP behind a customer-driven
+  OWP format bump.
 
 If you need any of those, see [Full Mode](full.md).
 
@@ -163,6 +190,19 @@ not protect against event-source data loss.
 **Q: How do I know my `.owp` files are correct?**
 A: Run them through Onde Verify (CLI, library, or `verify.aryamind.ma`). Verification is
 independent of Witness — anyone with the producer's public key can confirm.
+
+**Q: Which verifier should the audit team use?**
+A: For evidence work — fraud investigation, regulatory filing, formal audit defense —
+use the **Java verifier** (`ma.aryamind.onde:onde-verify` from Maven Central, the shaded
+CLI jar from GitHub Releases, or the GraalVM native-image binary). Per spec §7.3, the
+Java verifier is the **authoritative** implementation: full feature surface, full RFC
+3161 TimeStampToken cryptographic verification, every spec section §4-§9 implemented.
+The Python verifier (`onde-verify-python`) is a validation-gate **reference**
+implementation — not customer-facing. The browser WASM verifier at
+`verify.aryamind.ma` is a **demo**: drag-and-drop confirmation that an `.owp` is
+cryptographically intact, intentionally narrower in scope (it does not perform full
+RFC 3161 TSA-signature verification). Demo is fine for ad-hoc checks; evidence work
+goes through the Java verifier.
 
 **Q: Can I run multiple Witness instances against the same topic?**
 A: Yes. Witnesses sharing a `consumer_group` divide partitions between them — Kafka's

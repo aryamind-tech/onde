@@ -4,6 +4,22 @@ Applications write to Onde Store directly via the SDK. Store is the event source
 truth, with strong consistency, sync replication, fencing, exactly-once aggregation, and
 causal-ordering enforcement.
 
+## Positioning — tamper-resistant infrastructure with native evidence generation
+
+This is the **Store wedge** of the Onde commercial offering (per
+[`STRATEGY_DECISIONS.md` S12 + S20](../STRATEGY_DECISIONS.md)). Where
+[Augmentation Mode](augmentation.md) is the Witness wedge — bolt cryptographic
+verifiability onto an existing event broker — Store mode is for organisations
+**designing new systems where ordering and lineage matter cryptographically, not just
+operationally**. Application writes are chain-hashed and signed at the source; the Store
+cluster is the system of record; the same `.owp` evidence-grade proof format that
+Augmentation produces is generated on-demand from the chain via the `onde witness` CLI.
+
+The differentiation sentence (per [S5](../STRATEGY_DECISIONS.md)) holds at this tier
+too: *fraud-detection systems tell you something suspicious happened; Onde helps prove
+what actually happened.* In Full Mode you also get cryptographic proof of ordering,
+which Augmentation can only inherit from the upstream broker.
+
 ## Who this is for
 
 Organisations that:
@@ -34,6 +50,17 @@ Everything from [Augmentation Mode](augmentation.md), plus:
   any time
 - **`onde witness` CLI subcommand** — generate `.owp` proofs for arbitrary time ranges
   on demand from the Store cluster
+- **External time anchoring (RFC 3161 TSA), default-enabled** — per
+  [SPEC_DECISIONS.md D50.7-D50.12](../SPEC_DECISIONS.md), `OndeNodeServer` wires a
+  `StoreTimeAnchorScheduler` automatically. The bundled defaults anchor against
+  **FreeTSA primary + DigiCert fallback at 24h cadence** (`defaultBundledTimeAnchoring`,
+  D50.8). Anchors land as ordinary `external.time-anchor` lifecycle events on the chain,
+  signed and Merkle-included like every other event. The bundled TSA roots ship in the
+  open-source verifier (`TsaTrustStore.defaultBundledRoots()`, D50.11), so anchor
+  verification works out of the box. Operators opt out via
+  `.timeAnchoring(StoreTimeAnchoringConfig.disabled())` or override TSA / cadence /
+  redundancy by supplying their own config; either way the operator-facing startup
+  notice (D50.10) names what the node will do before it does it.
 
 ## What you don't get
 
@@ -67,15 +94,25 @@ Everything from [Augmentation Mode](augmentation.md), plus:
                 ▼                  ▼                  ▼
           ┌──────────┐     ┌─────────────┐   ┌──────────────┐
           │ Consumer │     │ onde witness│   │ Onde Verify  │
-          │ apps     │     │ CLI         │   │ (offline /   │
-          │ (causal- │     │ (on-demand  │   │  audit)      │
-          │  aware)  │     │  .owp gen)  │   │              │
+          │ apps     │     │ CLI         │   │ Java         │
+          │ (causal- │     │ (on-demand  │   │ AUTHORITATIVE│
+          │  aware)  │     │  .owp gen)  │   │ (per §7.3)   │
           └──────────┘     └──────┬──────┘   └──────────────┘
                                   │
                                   ▼
                             ┌──────────┐
                             │ .owp     │
                             └──────────┘
+
+                Store node also emits, default-enabled:
+                ┌──────────────────────────────────┐
+                │ external.time-anchor             │
+                │ (RFC 3161 TSA tokens, 24h cadence│
+                │  FreeTSA primary + DigiCert      │
+                │  fallback — D50.7-D50.12)        │
+                └────────────┬─────────────────────┘
+                             ▼ (chained as ordinary lifecycle event)
+                       Onde Store chain
 ```
 
 ## Components
@@ -207,6 +244,24 @@ A: Producer writes are deduplicated server-side by the producer's chain hash. Th
 aggregation runtime (`@OndeAggregationProducer`) provides exactly-once aggregation
 across multiple input streams — with deterministic idempotency tokens derived from the
 input event hashes, a crash mid-aggregation produces the same output on retry.
+
+**Q: Which verifier verifies the on-demand `.owp` files?**
+A: For evidence work — fraud investigation, regulatory filing, dispute resolution — use
+the **Java verifier** (`ma.aryamind.onde:onde-verify` from Maven Central or the
+GraalVM native-image binary). Per spec §7.3 it is the **authoritative** implementation
+with the full feature surface, including full RFC 3161 TimeStampToken cryptographic
+verification of the external time anchors that Full Mode emits by default. The Python
+verifier is the **reference** validation-gate artefact (not customer-facing). The
+browser WASM verifier at `verify.aryamind.ma` is the **demo** — drag-and-drop
+confirmation that an `.owp` is cryptographically intact, with intentionally narrower
+crypto scope (it surfaces `EXTERNAL_TIME_ANCHOR_INVALID` for real TSA-signed tokens and
+defers to the Java verifier for full anchor cryptographic verification).
+
+**Q: Will my Store cluster surprise our security team with outbound TSA traffic?**
+A: No, by design. When the bundled-defaults wire-up is active (D50.8), the node prints
+a one-line stderr notice at startup naming the TSAs and the cadence (D50.10). Operators
+who explicitly configured `.timeAnchoring(...)` or disabled anchoring do not get the
+notice — they already know what they wired.
 
 ## Reference deployment
 
