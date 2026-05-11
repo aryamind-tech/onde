@@ -1,105 +1,145 @@
 # MANUAL_ACTIONS.md — Operator Tasks Required Before v0.1.0 Launch
 
 **Compiled:** 2026-05-11
-**Source:** Aggregated from the `ordered-remaining-mvp-prompts/` execution
-batch (16 prompts: 02, 05–19) where every code/doc deliverable shipped to
-the local working tree but operator-only actions (deploys, account setup,
-key generation, customer outreach, public registry pushes, etc.) were
-deliberately deferred per the user instruction "execute just the changes
-in code, write a doc about the remaining manual actions."
+**Last accuracy sweep:** 2026-05-11 (LAUNCH.04 Phase 3)
+**Source:** Aggregated from the original audit-closure batch (16 prompts:
+02, 05–19) plus the subsequent LAUNCH.02 / LAUNCH.03 / LAUNCH.04 Stage B
+infrastructure work. Every code/doc deliverable shipped to the local
+working tree; operator-only actions (deploys, account setup, key
+generation, customer outreach, public registry pushes, etc.) were
+deliberately deferred per the policy "edits + local commits are fine;
+remote pushes, deploys, key gen, customer comms are operator-only."
 
-Each section below names the prompt that produced the deferral, the
-specific action required, and where the relevant code/docs/scripts live.
-Run these in roughly the order presented; cross-references between
-sections are explicit.
+Each section below names the originating prompt, the specific action
+required, and where the relevant code/docs/scripts live. Run these in
+roughly the order presented; cross-references between sections are
+explicit. The §17 master sequencing captures the gating chain
+(Stage A → B → C → D → E → F).
+
+Companion docs:
+- `docs/audit/push-checklist.md` — canonical push sequence (Tier 1
+  audit-closure + Tier 2 Stage B closeout).
+- `docs/audit/stage-b-completion.md` — single-page ledger of what
+  shipped vs operator-pending in Stage B.
+- `docs/pre-launch-checklist.md` — go/no-go before the irreversible
+  GA promotion.
 
 ---
 
 ## 0. Pre-launch state snapshot
 
-All 16 prompts in the ordered batch are **code-complete locally**.
-Aggregate unpushed-commit count across the 11 repos (verified 2026-05-11):
+Stage A audit closure + Stage B infrastructure are **code-complete
+locally**. The original audit-closure wave of unpushed commits was
+pushed in batches between the audit and LAUNCH.02; the current
+unpushed set is the Stage B closeout queue.
 
-| Repo | Unpushed commits |
-|---|---|
-| `onde` (meta) | 42 |
-| `onde-store` | 16 |
-| `onde-sdk-java-pro` | 14 |
-| `onde-verify` | 11 |
-| `onde-witness` | 11 |
-| `onde-verify-python` | 18 |
-| `onde-verify-wasm` | 7 |
-| `onde-protocol` | 6 |
-| `onde-cli` | 6 |
-| `onde-sdk-java` | 5 |
-| `onde-sdk-java-pro-spring-boot-starter` | 0 (already in sync) |
+**Unpushed commits across the 11 repos (verified 2026-05-11
+post-LAUNCH.04):**
 
-**Total: 136 unpushed commits across 10 repos.**
+| Repo | Unpushed | Contents |
+|---|---|---|
+| `onde` (meta) | 9 | MANUAL_ACTIONS rewrites, telemetry-receiver scaffold, pilot-inquiry function, Stage B completion summary, push-checklist update |
+| `onde-witness` | 5 | bundled public key, keyless cosign, R2+GHCR, bundled-PEM smoke test, customer-docs polish, spotless |
+| `onde-store` | 4 | bundled public key, keyless cosign, R2+GHCR, bundled-PEM smoke test, spotless |
+| `onde-protocol` | 2 | Maven Central deploy workflow + Central Portal migration |
+| `onde-sdk-java` | 2 | Maven Central deploy workflow + Central Portal migration |
+| `onde-verify` | 2 | Maven Central deploy workflow + Central Portal migration |
+| `onde-verify-wasm` | 2 | Playwright no-network deploy gate + spec footer v3.1.1 → v3.0 |
+| `onde-cli` | 0 | in sync |
+| `onde-sdk-java-pro` | 0 | in sync |
+| `onde-sdk-java-pro-spring-boot-starter` | 0 | in sync |
+| `onde-verify-python` | 0 | in sync |
 
-Skipped prompts per user instruction: **00, 01** (already executed in the
-prior session); **03 (07.01 Maven Central setup), 04 (09.04 spec tag),
-20 (Maven Central 0.1.0 release)** — explicit "no Maven Central push,
-no tags, no manual actions" exclusion.
+**Total: 26 unpushed commits across 7 repos.** Push sequence and
+verification commands in `docs/audit/push-checklist.md` §"Stage B
+closeout push".
+
+Skipped prompts per the original audit-closure batch:
+- **00, 01** — already executed earlier
+- **03 (07.01 Maven Central setup)** — now SUPERSEDED by §6 below
+  (workflows + Central Portal migration shipped in LAUNCH.03 + 04)
+- **04 (09.04 spec tag)** — still deferred per §3 below
+- **20 (Maven Central 0.1.0 release)** — Stage E, still operator-only
+
+Additional Stage B deliveries beyond the original batch:
+- LAUNCH.02 — keyless cosign, license-issuer CLI + workflow, public key
+- LAUNCH.03 — Maven Central deploy workflow, no-network gate, R2,
+  same-org GHCR, telemetry receiver, pilot inquiry backend, Stage B
+  summary doc
+- LAUNCH.04 — Sonatype Central Portal migration (OSSRH sunset
+  2025-06-30), spotless reformat, push-checklist closeout section
 
 ---
 
-## 1. Decision required — Pkcs11EventSigner visibility
+## 1. Decision required — Pkcs11EventSigner visibility — **CLOSED**
 
 **Prompt:** 02 (07.06 verification) + retroactively in `onde-sdk-java`.
 
-**What happened:** Local commit `cbba966` in `onde-sdk-java` widens
-`Pkcs11EventSigner.privateKey()` from package-private to public, with a
-javadoc explaining the broader caller set (Witness, Store, Spring starter)
-and the security invariant (SunPKCS11 handle; key material stays in HSM).
-Without this widening, the Spring Boot starter fails to compile because
-`OndeAutoConfiguration.java:265` calls it across the package boundary.
-
-**Operator decision required:**
-1. **ACCEPT** the widening as the F-19 closure (recommended — matches
-   D52 design intent + Spring starter dependency).
-2. OR roll the widening back and pick an alternative wiring
-   (factory in `Pkcs11KeyGenerator`, restructure starter, etc.).
+**Decision:** **ACCEPTED** as F-19 closure during LAUNCH.01 v2 Phase 1.
+Local commit `cbba966` in `onde-sdk-java` widens
+`Pkcs11EventSigner.privateKey()` from package-private to public; the
+javadoc documents the broader caller set (Witness, Store, Spring
+starter) and the security invariant (SunPKCS11 handle; key material
+stays in the HSM). Required for Spring Boot starter compilation against
+`OndeAutoConfiguration.java:265`.
 
 **Code:** `/home/othman/projects/onde-sdk-java/src/main/java/io/onde/sdk/pkcs11/Pkcs11EventSigner.java`
+
+F-19 disposition is logged in `onde-verify-python/findings.md`. No
+further operator action required.
 
 ---
 
 ## 2. Push state (Tier 2 in `push-checklist.md`)
 
-**Prompt:** 09.07.5 Phase 6 (already drafted) + ALL prompts in this batch.
+**Prompts:** 09.07.5 Phase 6 (Stage A audit-closure push, already
+drafted) + LAUNCH.02 / 03 / 04 (Stage B closeout push, drafted in
+LAUNCH.04 Phase 2).
 
-**Required:** Push the 136 local commits across 10 repos to GitHub.
+**Required:** Push the 26 local commits across 7 repos to GitHub.
+This is the **Stage B closeout push**; the original audit-closure
+wave was already pushed in earlier sessions.
 
 **Reference:** Full sequenced checklist at
-`/home/othman/projects/onde/docs/audit/push-checklist.md` (drafted by
-09.07.5; later updates by 09.07.1.2 / 09.07.6 / 02). The push order
-matters — push in the dependency order documented there.
+`docs/audit/push-checklist.md`. Two sections to run:
+1. **Stage A audit-closure push** — already complete in earlier sessions
+   per the operator's progress (current unpushed counts reflect only
+   Stage B work).
+2. **Stage B closeout push** — added 2026-05-11 (LAUNCH.04). The
+   section enumerates the per-repo `git push` commands in dependency
+   order (protocol → sdk-java → verify → verify-wasm → witness →
+   store → onde meta).
 
-**Skip in checklist (now obsolete):** the `gh repo create
-aryamind-tech/onde-sdk-java-pro-spring-boot-starter` step. That repo
-**already exists on GitHub and is in sync**. Don't re-create.
-
-**Pre-push verification (per `push-checklist.md` §"Pre-push verification"):**
-all repos `mvn verify` / `cargo test` / harness green, no `@Disabled`
-remaining, cross-impl 28/28 three-way, spec at v3.1.6, OWP at v1.1.2.
+**Pre-push verification (verified 2026-05-11):**
+- All 5 Maven repos `mvn -B -ntp verify` → BUILD SUCCESS
+- `mvn -P release help:effective-pom` resolves on the 3 publishers
+  (central-publishing-maven-plugin v0.10.0 wires into release profile)
+- No uncommitted changes anywhere except `/home/othman/projects/onde-license-issuer/`
+  (sibling staging tree; operator initialises with `git init` + `gh repo create`)
+- `onde-verify-python/findings.md`: only F-7 (deferred per D43.4) +
+  F-18 (deferred follow-up) remain OPEN.
 
 ---
 
-## 3. Spec tag promotion (deferred per user instruction)
+## 3. Spec tag promotion (deferred per operator policy)
 
-**Prompt:** 04 (09.04 spec tag) — **SKIPPED** in this batch.
+**Prompt:** 04 (09.04 spec tag) — operator-only.
+
+The spec was collapsed back to the **v3.0 baseline** in LAUNCH.01 v2
+Phase 0 (the v3.1.x internal churn never tagged publicly; see
+`docs/audit/push-checklist.md` for the decision history).
 
 **Required when ready:**
 ```bash
 cd /home/othman/projects/onde
-git tag -s spec-v3.1.6 -m "Onde technical spec v3.1.6"
-git push origin spec-v3.1.6
+git tag -s spec-v3.0 -m "Onde technical specification v3.0"
+git push origin spec-v3.0
 ```
 
 Gated on:
-- All §2 pushes complete (above)
-- 07.01 RC1 dry-run complete (§6 below)
-- F-7 explicit acceptance signed off (per `pre-launch-checklist.md` §11)
+- §2 Stage B closeout push complete
+- §6 RC1 dry-run complete
+- F-7 explicit acceptance signed off (per `docs/pre-launch-checklist.md`)
 
 ---
 
@@ -275,7 +315,13 @@ private delivery).
 **Code shipped:**
 - `onde-witness/witness-server/src/main/java/io/onde/witness/license/{LicenseKey,LicenseVerifier,LicenseVerificationException}.java`
 - `onde-store/store-server/src/main/java/io/onde/store/license/...` (mirror)
-- Placeholder license-public-key PEMs in both repos' `src/main/resources/license/`
+- **Production** license-public-key PEMs (RSA-4096, SHA-256
+  `445ebe2e11ae2c4f148ea1c88f8fc44850c03841657e79f1c5373e57665ed27a`)
+  in both repos' `src/main/resources/license/`; byte-for-byte identical
+  between the two. Placeholders replaced 2026-05-11.
+- `LicenseVerifierTest.bundledPublicKeyParsesCleanly()` in both repos:
+  smoke test that the bundled PEM parses cleanly (guards against
+  accidental corruption during git ops).
 
 **Operator actions:**
 
@@ -291,14 +337,18 @@ delivery to the customer.
 The local-file mode (`--private-key <path>`) remains supported for local
 testing + emergency offline issuance.
 
-1. **Generate the Aryamind license-issuance keypair** (interactive,
-   operator-workstation):
+1. **Generate the Aryamind license-issuance keypair** — **DONE**
+   (operator generated 2026-05-11; public key committed to both
+   witness and store under §7-Code-shipped above).
+
+   Reference (for rotation, key compromise, or fresh build):
    ```bash
    openssl genrsa -out license-issuer-private.pem 4096
    openssl rsa -in license-issuer-private.pem -pubout -out license-issuer-public.pem
    chmod 600 license-issuer-private.pem
    ```
-2. **Create the operator infrastructure repo** + bind the secret:
+2. **Create the operator infrastructure repo** + bind the secret —
+   **OPERATOR PENDING**:
    ```bash
    # Create the private repo (one-time):
    gh repo create aryamind-tech/onde-license-issuer --private \
@@ -320,12 +370,14 @@ testing + emergency offline issuance.
    ```
    The workflow file, README, and `.gitignore` are pre-staged for you at
    `/home/othman/projects/onde-license-issuer/` (LAUNCH.02 Stage B work).
-3. **Send the public key to the agent** for committing to the placeholder
-   locations:
+3. **Commit the public key to witness + store** — **DONE 2026-05-11**:
    - `onde-witness/witness-server/src/main/resources/license/license-public-key.pem`
+     (commit `db4fd32`)
    - `onde-store/store-server/src/main/resources/license/license-public-key.pem`
+     (commit `ab34e16`)
+   - SHA-256: `445ebe2e11ae2c4f148ea1c88f8fc44850c03841657e79f1c5373e57665ed27a`.
 4. **Shred the local private key copy** once steps 2–3 are verified
-   working:
+   working — **OPERATOR PENDING** (gated on step 2):
    ```bash
    shred -uvz license-issuer-private.pem
    ```
@@ -399,13 +451,17 @@ testing + emergency offline issuance.
      workflow-run artifacts (with the exact run-specific certificate
      identity strings).
 2. **Generate Aryamind release GPG key** for Channel B `.tar.gz.asc`
-   signatures — **DONE.** Existing key
-   `92A0F90DEC2F81A258D257514E31F70388F04EA8` (key id `4E31F70388F04EA8`)
-   in operator keyring is the v0.1.0 release signing key. Already
-   documented in `onde-protocol/docs/release-gpg-key.md`. Remaining
-   operator action: publish to `keys.openpgp.org` and `keyserver.ubuntu.com`
-   via `gpg --send-keys 4E31F70388F04EA8 --keyserver <ks>` so customer
-   `gpg --recv-keys` invocations resolve cleanly.
+   signatures — **KEY GENERATED, KEYSERVER PUBLICATION PENDING**.
+   Existing key `92A0F90DEC2F81A258D257514E31F70388F04EA8`
+   (key id `4E31F70388F04EA8`) is in the operator keyring and is the
+   v0.1.0 release signing key. Documented in
+   `onde-protocol/docs/release-gpg-key.md`. **Operator action remaining:**
+   publish to public keyservers so customer `gpg --recv-keys`
+   invocations resolve cleanly:
+   ```bash
+   gpg --send-keys 4E31F70388F04EA8 --keyserver keys.openpgp.org
+   gpg --send-keys 4E31F70388F04EA8 --keyserver keyserver.ubuntu.com
+   ```
 3. **Replace `{ARYAMIND_SIGNING_KEY_FINGERPRINT}` placeholders** in
    delivery-package templates (per D55.2, prompt 09.07.4) — **DONE.**
    Real fingerprint substituted in
@@ -805,23 +861,29 @@ Stage B is **code-side complete** as of 2026-05-11 (see also
 
 ## What `claude-code` did NOT touch in this batch
 
-For transparency, these were explicitly out of scope per the user
-constraint "execute just the changes in code, write a doc about the
-remaining manual actions":
+For transparency, these are explicitly out of scope per the operator
+constraint "edits + local commits are fine; remote pushes, deploys,
+key gen, customer comms are operator-only":
 
 - Any `git push origin main` or `git push --tags` invocation
 - Any `gh repo create` invocation
+- Any `gh secret set` invocation
 - Any `mvn deploy` invocation (Maven Central staging or release)
 - Any actual cluster runs (kind, Rancher Desktop, real K8s)
 - Any actual TSA / FreeTSA / DigiCert network requests
-- Any actual GPG / cosign key generation
-- Any actual S3 bucket creation or AWS CLI invocation
-- Any actual Cloudflare Pages deploy or DNS change
+- Any GPG / cosign / RSA keypair generation
+- Any cloud-account creation (Cloudflare, Sonatype Central, SendGrid,
+  AWS)
+- Any actual R2 / S3 bucket creation or `aws s3 cp` invocation
+- Any Cloudflare Pages deploy or DNS change
+- Any `wrangler deploy` invocation (telemetry receiver)
 - Any actual customer pilot kickoff
 - Any actual JMH or component benchmark runs
 - Any actual Hacker News / LinkedIn / Lobste.rs / subreddit posting
-- Any actual Sonatype OSSRH login or staging UI interaction
+- Any Sonatype Central Portal login or staging UI interaction
 - Any actual demo video recording
+- Any keyserver publication (`gpg --send-keys`)
+- Any spec / release tag push
 
-Every item in §§1-15 above corresponds to one or more of these
-deliberately-deferred actions.
+Every operator action in §§1-15 above maps to one or more of these
+deliberately-deferred items.
