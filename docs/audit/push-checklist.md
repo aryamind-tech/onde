@@ -137,6 +137,88 @@ After all 11 pushes complete:
 
 ---
 
+## Stage B closeout push (LAUNCH.02 + LAUNCH.03 + LAUNCH.04)
+
+A second wave of local-only commits landed after the original audit
+closure. These are the Stage B infrastructure pieces (license issuance,
+container signing, R2 release storage, telemetry receiver scaffold,
+marketing form backend) plus the LAUNCH.04 Sonatype Central Portal
+migration. They are queued behind the audit-closure push above.
+
+**Pre-push verification — Stage B closeout** (run on 2026-05-11):
+
+- [x] All 7 repos compile + tests pass:
+  - `onde-protocol` — `mvn -B -ntp verify` BUILD SUCCESS
+  - `onde-sdk-java` — `mvn -B -ntp verify` BUILD SUCCESS
+  - `onde-verify` — `mvn -B -ntp verify` BUILD SUCCESS
+  - `onde-witness` — `mvn -B -ntp verify` BUILD SUCCESS (4 modules)
+  - `onde-store` — `mvn -B -ntp verify` BUILD SUCCESS (1 module, ~5 min)
+- [x] `mvn -P release help:effective-pom` resolves on the 3 publishers
+  (central-publishing-maven-plugin v0.10.0 wires correctly into the
+  release profile's deploy phase)
+- [x] No uncommitted changes anywhere except `onde-license-issuer/`
+  (sibling staging tree — not yet a git repo, operator initialises it)
+
+**Push order (Stage B closeout):**
+
+Same dependency order as the audit-closure push above. Within each
+repo, the closeout commits sit on top of any audit-closure commits
+already pushed. Run after the audit-closure section completes; do
+NOT interleave.
+
+```bash
+# 1. onde-protocol (Maven publisher; no Onde deps)
+git -C /home/othman/projects/onde-protocol push origin main
+# Confirms: workflow_dispatch maven-central-deploy.yml + Central Portal migration
+
+# 2. onde-sdk-java (depends on protocol via GitHub Packages)
+git -C /home/othman/projects/onde-sdk-java push origin main
+# Confirms: same 2 commits as protocol
+
+# 3. onde-verify (depends on protocol via GitHub Packages)
+git -C /home/othman/projects/onde-verify push origin main
+# Confirms: same 2 commits as protocol
+
+# 4. onde-verify-wasm (independent — Rust + JS only)
+git -C /home/othman/projects/onde-verify-wasm push origin master
+# Confirms: Playwright no-network gate + spec footer v3.1.1 → v3.0
+
+# 5. onde-witness (depends on protocol/verify via GitHub Packages)
+git -C /home/othman/projects/onde-witness push origin main
+# Confirms: 6 commits — bundled key, keyless cosign, R2 upload, GHCR
+# same-org, bundled-PEM smoke test, customer docs polish, spotless
+
+# 6. onde-store (depends on protocol/verify/witness-core)
+git -C /home/othman/projects/onde-store push origin main
+# Confirms: 5 commits — bundled key, keyless cosign, R2 upload, GHCR
+# same-org, bundled-PEM smoke test, spotless
+
+# 7. onde meta-repo (docs only; pushes last so docs cross-refs to all
+#    the above are valid once the references are visible on origin)
+git -C /home/othman/projects/onde push origin main
+# Confirms: ~9 commits — MANUAL_ACTIONS §5/§6/§8/§9/§12/§17 rewrites,
+# telemetry receiver, pilot inquiry function, Stage B completion doc,
+# push-checklist update
+```
+
+**Post-push verification:**
+
+- [ ] All 7 repos: `git status -sb` shows `## main...origin/main`
+  (no `[ahead N]`)
+- [ ] CI runs green on every pushed repo (check
+  `gh run list --limit 1 --json conclusion,name`)
+- [ ] No new red runs on previously-green sibling repos
+  (`onde-cli`, `onde-sdk-java-pro`, `onde-sdk-java-pro-spring-boot-starter`,
+  `onde-verify-python` — these depend on the pushed repos and may rebuild)
+
+**Outstanding (operator queues, NOT part of this push):**
+
+- `aryamind-tech/onde-license-issuer` private repo creation + initial
+  push (sibling staging tree at `/home/othman/projects/onde-license-issuer/`
+  is ready: `git init -b main`, `gh repo create --source=. --private --push`)
+
+---
+
 ## What this checklist does NOT cover
 
 These are the next steps in the launch sequence, separate from this checklist:
