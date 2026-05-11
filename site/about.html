@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>About Onde — Aryamind SARL, Casablanca</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Aryamind SARL is a Casablanca-based company building cryptographic evidence infrastructure for regulated industries.">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page">
+
+  <h1>About Onde</h1>
+  <p>Onde is built by <strong>Aryamind SARL</strong>, a software engineering company based in Casablanca, Morocco. We build cryptographic evidence infrastructure for regulated industries.</p>
+
+  <h2>Why we built Onde</h2>
+  <p>The starting question was a simple one: when an auditor or regulator asks "are these records what you originally recorded?", how do you prove the answer? The standard answer &mdash; an audit log written by the same system that produced the records &mdash; assumes the system is trustworthy. In a regulated industry, that assumption is exactly what is being audited.</p>
+  <p>Cryptographic chain-of-custody for digital records is a well-understood primitive. The gap was that nothing made it easy to bolt onto an existing event-driven system, or to build a new one with the property baked in. Onde fills that gap: an open verification layer anyone can run, a Witness service that anchors an existing Kafka deployment, and a Store that builds the property in from day one.</p>
+
+  <h2>How we work</h2>
+  <p>The engineering discipline is conservative. The cryptographic primitives are standard (ECDSA-P256-SHA256, RFC 3161 time stamping). Three independent verifier implementations exist precisely so that no single piece of code is the trust root. The OWP file format is publicly specified. The verification layer is Apache 2.0 and will remain so.</p>
+  <p>The commercial layer is proprietary, sold under direct commercial license, with source available to paying customers under NDA. We do not run a SaaS; customers deploy Onde themselves under their own infrastructure controls.</p>
+
+  <h2>Founder</h2>
+  <h3>Othman Chahboune &mdash; Founder &amp; Engineer</h3>
+  <p>Othman Chahboune founded Aryamind SARL in 2025 to build Onde. Background: software architecture, distributed systems, financial-services platform engineering. Based in Casablanca.</p>
+  <p>Direct contact for engineering and commercial conversations:</p>
+  <ul>
+    <li>Pilot inquiries: <a href="mailto:pilots@onde.io">pilots@onde.io</a></li>
+    <li>Security disclosure: <a href="mailto:security@onde.io">security@onde.io</a></li>
+    <li>General inquiries: see <a href="./contact.html">Contact</a></li>
+  </ul>
+
+  <h2>Public artifacts and trust roots</h2>
+  <p>The open layer code, specifications, and release artifacts are public. The release-signing GPG key is the trust root for verifying any Onde binary.</p>
+  <ul>
+    <li><strong>GitHub organisation:</strong> <a href="https://github.com/aryamind-tech">aryamind-tech</a></li>
+    <li><strong>Meta repository:</strong> <a href="https://github.com/aryamind-tech/onde">aryamind-tech/onde</a></li>
+    <li><strong>Open verification primitive:</strong> <a href="https://github.com/aryamind-tech/onde-verify">aryamind-tech/onde-verify</a></li>
+    <li><strong>Browser verifier:</strong> <a href="https://github.com/aryamind-tech/onde-verify-wasm">aryamind-tech/onde-verify-wasm</a></li>
+    <li><strong>Maven Central group:</strong> <code>ma.aryamind.onde</code></li>
+  </ul>
+
+  <h3>GPG key for release signature verification</h3>
+  <p>All Onde release binaries (Maven Central artifacts and standalone CLI JARs on GitHub Releases) are signed with the Aryamind release GPG key. Verify the fingerprint against the value below before trusting any binary.</p>
+  <pre><code>Aryamind SARL &lt;releases@aryamind.ma&gt;
+Fingerprint: <em>(published at github.com/aryamind-tech/onde/blob/main/SECURITY.md)</em>
+Key servers:  keys.openpgp.org, keyserver.ubuntu.com</code></pre>
+  <p class="form-note">The exact fingerprint is mirrored on the GitHub meta repo and on the keyservers; do not trust a fingerprint that appears only on this site. Cross-reference at least one independent source before importing.</p>
+
+  <h2>Company details</h2>
+  <table>
+    <tbody>
+      <tr><th>Legal entity</th><td>Aryamind SARL</td></tr>
+      <tr><th>Registered address</th><td>Casablanca, Morocco</td></tr>
+      <tr><th>Brand</th><td>Onde &mdash; a registered trademark of Aryamind SARL</td></tr>
+      <tr><th>Founded</th><td>2025</td></tr>
+      <tr><th>Open layer license</th><td>Apache License, Version 2.0</td></tr>
+      <tr><th>Commercial layer license</th><td>Proprietary (direct delivery, source-on-NDA for paying customers)</td></tr>
+    </tbody>
+  </table>
+
+  <p><a href="./contact.html">Get in touch &rarr;</a></p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>

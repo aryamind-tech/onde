@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onde — Cryptographic Evidence Infrastructure for Regulated Industries</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Onde is tamper-evident event integrity infrastructure. Fraud detection tells you something suspicious happened. Onde helps prove what actually happened.">
+<meta name="author" content="Aryamind SARL">
+<meta property="og:title" content="Onde — Cryptographic Evidence Infrastructure">
+<meta property="og:description" content="Cryptographic proof your event data wasn't tampered with. Verifiable by anyone. Forever. Without trusting us.">
+<meta property="og:type" content="website">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page">
+
+  <!-- Hero. Anchor question first; surface positioning second; subhero third.
+       The anchor question is the post-audit-cycle locked phrasing — every
+       evaluator should hit it before they read anything else. -->
+  <section class="hero">
+    <h1>Cryptographic proof your event data wasn't tampered with.</h1>
+    <p class="anchor-question">When something goes wrong &mdash; a disputed transaction, a regulator request, a litigation hold, a partner claim &mdash; can you prove your records were never altered between the original event and the artefact you're handing over?</p>
+    <p class="subhero"><strong>Onde</strong> is tamper-evident event integrity infrastructure. Fraud detection tells you something suspicious happened. Onde helps prove what actually happened.</p>
+    <p class="surface">Open Notarization for Distributed Events. Verifiable by anyone. Forever. Without trusting us.</p>
+  </section>
+
+  <!-- Live demo embed. Iframe to verify.aryamind.ma so the visitor can drop
+       a .owp file directly from the home page. The verify subdomain is the
+       canonical location; iframe-embedding here keeps the home page focused
+       while still letting prospects feel the verification flow. -->
+  <h2>See it work.</h2>
+  <p>Drop an <code>.owp</code> proof file into the panel below. Verification runs entirely in your browser via WebAssembly &mdash; the file never leaves your device.</p>
+  <div class="demo-embed">
+    <iframe src="https://verify.aryamind.ma/" title="Onde Verify — browser-side .owp verification" loading="lazy" referrerpolicy="no-referrer"></iframe>
+    <div class="demo-caption">
+      The verifier above runs at <a href="https://verify.aryamind.ma/">verify.aryamind.ma</a>. Source: <a href="https://github.com/aryamind-tech/onde-verify-wasm">aryamind-tech/onde-verify-wasm</a>. For evidence-grade verification (forensic, audit, regulatory), use the Java CLI verifier shipped in your delivery package &mdash; see the <a href="./verify.html">Verify</a> page.
+    </div>
+  </div>
+
+  <!-- Dual-pitch funnel. Phase 2 surface — both wedges side-by-side so a
+       prospect routes themselves in the first 30 seconds. The headline of
+       each card is the same sentence the buyer will say back to a colleague
+       ("we have Kafka and need audit trail" / "we're building greenfield
+       and need ordering"). -->
+  <h2>Which fits you?</h2>
+  <p>Onde reaches two distinct kinds of buyer. If one of these describes your situation, follow the link to the right page.</p>
+  <div class="dual-pitch">
+    <div class="card">
+      <h3>Already running Kafka? Need audit trail?</h3>
+      <p><strong>Onde Witness</strong> sits next to your existing Kafka cluster and produces verifiable <code>.owp</code> proof of every event. Your application code does not change. The output is independently verifiable by anyone with the public key &mdash; auditors, regulators, your legal team.</p>
+      <p class="price-band">Pilot: 1 week, 1 Kafka topic, &euro;15&ndash;30K. Production deployment scoped after pilot.</p>
+      <p class="cta-line"><a href="./witness.html">Read about Onde Witness &rarr;</a></p>
+    </div>
+    <div class="card">
+      <h3>Building greenfield? Need ordering and lineage?</h3>
+      <p><strong>Onde Store</strong> is the event store that proves your business logic is correct. Causal ordering is enforced by the store. Lineage is queryable. Aggregates are verifiably exactly-once. The chain is cryptographic from day one.</p>
+      <p class="price-band">Initial license: &euro;50&ndash;100K. Production deployment 4&ndash;6 weeks. Enterprise license from &euro;100K/year.</p>
+      <p class="cta-line"><a href="./store.html">Read about Onde Store &rarr;</a></p>
+    </div>
+  </div>
+  <p>Not sure which fits? <a href="./contact.html">Contact us</a> &mdash; the discovery call is the right place to figure it out.</p>
+
+  <!-- Differentiator surface: time anchoring. This is the marketing surface
+       that separates Onde from "audit log" products in the buyer's mind.
+       Most audit log products do not external-anchor; Onde does, by default,
+       on every cadence. -->
+  <h2>Time anchoring is built in, not a future feature.</h2>
+  <p>Every event in an Onde proof carries a cryptographic chain hash. On a configurable cadence (default daily), the chain is anchored to one or more external Time Stamping Authorities under <a href="https://datatracker.ietf.org/doc/html/rfc3161">RFC 3161</a>. The default deployment uses FreeTSA and DigiCert; production customers configure their contracted TSA.</p>
+  <p>The result: the proof file you hand to an auditor or regulator is independently verifiable against external time evidence, not just against the producer's claim about when events happened. Each anchor is verifiable against the TSA's certificate chain by anyone &mdash; no Onde infrastructure required.</p>
+
+  <!-- Phase 1 messaging — even though the home page is the Phase 2 site, the
+       open layer messaging stays prominent because the open layer is the
+       trust foundation under both wedges. -->
+  <h2>The open verification layer is public.</h2>
+  <p>You do not have to trust Aryamind to verify Onde proofs. The verification primitive is open source under Apache 2.0, available on Maven Central, and produces byte-identical results across three independent implementations (Java, Python, WebAssembly).</p>
+  <ul>
+    <li><a href="./verify.html">Verify page &mdash; Maven coordinates, GitHub repos, CLI binary</a></li>
+    <li><a href="https://verify.aryamind.ma/">verify.aryamind.ma &mdash; browser verification demo</a></li>
+    <li><a href="https://github.com/aryamind-tech/onde">aryamind-tech/onde &mdash; meta repository, links, spec</a></li>
+  </ul>
+
+  <h2>Who is this for?</h2>
+  <p>Onde is built for compliance leads, data platform leads, and architects at regulated enterprises &mdash; financial services, telco, healthcare, public sector. The buyers we work with share a specific problem: they need to be able to prove, to an auditor or regulator or counterparty, that their event records have not been altered. Generic audit logs do not give them that proof; Onde does.</p>
+
+  <p><a href="./contact.html">Schedule a 30-minute discovery call &rarr;</a></p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>

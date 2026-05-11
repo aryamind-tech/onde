@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onde Documentation</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Documentation index for Onde — open layer specification, verification, Witness and Store deployment overviews, and customer-only gated portal.">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page wide">
+
+  <h1>Documentation</h1>
+  <p>Onde documentation is layered. The open verification layer is fully public. The commercial layer (Witness and Store) has high-level architecture and deployment-pattern documentation here on the site; detailed operational documentation is available to paying customers in a gated portal.</p>
+
+  <h2>Open layer (public)</h2>
+  <table>
+    <thead><tr><th>Document</th><th>What it covers</th><th>Where</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Onde technical specification</td>
+        <td>The full protocol &mdash; canonical preimage, codec, signature scheme, hybrid logical clock, time anchoring, event types, OWP file format reference.</td>
+        <td><a href="https://github.com/aryamind-tech/onde/blob/main/docs/onde_technical_spec_v3.0.md">github.com/aryamind-tech/onde &mdash; spec</a></td>
+      </tr>
+      <tr>
+        <td>OWP file format specification</td>
+        <td>The proof file format produced by Witness and Store, consumed by every verifier. Sufficient to write a third-party verifier.</td>
+        <td><a href="https://github.com/aryamind-tech/onde/blob/main/docs/OWP_SPECIFICATION.md">github.com/aryamind-tech/onde &mdash; OWP spec</a></td>
+      </tr>
+      <tr>
+        <td>Verifier README (Java CLI)</td>
+        <td>Installation, command-line reference, exit codes, evidence summary output.</td>
+        <td><a href="https://github.com/aryamind-tech/onde-verify">aryamind-tech/onde-verify</a></td>
+      </tr>
+      <tr>
+        <td>Verifier README (Python reference)</td>
+        <td>Installation, programmatic API, conformance test harness.</td>
+        <td><a href="https://github.com/aryamind-tech/onde-verify-python">aryamind-tech/onde-verify-python</a></td>
+      </tr>
+      <tr>
+        <td>Verifier README (WebAssembly browser)</td>
+        <td>Build, embed, deploy. Source of the verifier hosted at <a href="https://verify.aryamind.ma/">verify.aryamind.ma</a>.</td>
+        <td><a href="https://github.com/aryamind-tech/onde-verify-wasm">aryamind-tech/onde-verify-wasm</a></td>
+      </tr>
+      <tr>
+        <td>SDK (open core, Java)</td>
+        <td><code>EventSigner</code>, the annotation contract, compound-event decode, minimal helpers to create and serialise events. Maven coordinates: <code>ma.aryamind.onde:onde-sdk-java-core</code>.</td>
+        <td><a href="https://github.com/aryamind-tech/onde-sdk-java">aryamind-tech/onde-sdk-java</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Commercial layer &mdash; high-level architecture (public)</h2>
+  <p>The pages below describe the architecture and deployment patterns of the commercial modules at the level of detail useful for an architect or compliance lead evaluating a fit. Detailed operational documentation (configuration reference, runbooks, key rotation procedures, observability dashboards) is delivered with the commercial license.</p>
+
+  <table>
+    <thead><tr><th>Module</th><th>Public document</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>Onde Witness</td>
+        <td>
+          <a href="./witness.html">Witness marketing page (architecture diagram, deployment pattern)</a><br>
+          Reference architecture: Witness next to existing Kafka, sink to S3 or NFS, anchoring to RFC 3161 TSA on a daily cadence.
+        </td>
+      </tr>
+      <tr>
+        <td>Onde Store</td>
+        <td>
+          <a href="./store.html">Store marketing page (overview, ordering, lineage, aggregation)</a><br>
+          Reference architecture: Store cluster, schema-driven event types, causal-ordering rules, exactly-once aggregation pipeline.
+        </td>
+      </tr>
+      <tr>
+        <td>Onde CLI (operator)</td>
+        <td>
+          Operator CLI for deployment, configuration, key rotation, and evidence-package bundling. Delivered through three channels per the Onde technical spec &sect;10.2.1: container-embedded at <code>/opt/onde/bin/onde-cli.jar</code>; standalone signed JAR in the delivery package (preferred for audit workstations, GPG-verified); or customer-internal Maven (advanced).
+        </td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Customer documentation portal (gated)</h2>
+  <p>Customers under a commercial pilot or production license access the full operational documentation in a gated portal. The portal contains:</p>
+  <ul>
+    <li>Witness configuration reference (every configuration key, default, and operational consequence).</li>
+    <li>Store deployment guide and operations runbook.</li>
+    <li>Observability dashboards and alerting recipes.</li>
+    <li>Key management procedures &mdash; generation, rotation, compromise response.</li>
+    <li>Reference architectures, sized to common customer footprints.</li>
+    <li>Load testing methodology and results.</li>
+    <li>Customer-facing performance reference.</li>
+    <li>Pilot kickoff playbook and onboarding checklist.</li>
+    <li>Source disclosure access (under NDA, on request).</li>
+  </ul>
+  <p>Portal access is provisioned at pilot kickoff. <a href="./contact.html">Contact us</a> to start a pilot.</p>
+
+  <h2>Specification stability</h2>
+  <p>The OWP file format and the Onde event protocol are versioned. The current version is published as a Git tag on the <a href="https://github.com/aryamind-tech/onde">aryamind-tech/onde</a> meta repository. We commit to backward-compatible verification: a verifier built against any released spec version verifies <code>.owp</code> files produced under that version or any earlier compatible version. The compatibility matrix is published with each release.</p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>

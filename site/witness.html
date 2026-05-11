@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onde Witness — Cryptographic Proof Next to Your Existing Kafka</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Onde Witness sits next to your existing Kafka cluster and produces verifiable .owp proof of every event. Pilot in one week, EUR 15-30K.">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page">
+
+  <h1>Onde Witness</h1>
+  <p class="hero subhero" style="margin:0 0 16pt; font-size:14pt;">
+    Add cryptographic verification to your existing event infrastructure &mdash; without changing application code.
+  </p>
+
+  <p>If you already run Kafka and your auditors, regulators, or counterparties keep asking "are these records what was originally produced?", Onde Witness is the wedge. It sits next to your Kafka cluster, consumes from the topics you nominate, and produces verifiable <code>.owp</code> proof files that anyone with the public key can verify &mdash; auditors, regulators, your legal team, the counterparty in a dispute.</p>
+
+  <h2>The pilot offer</h2>
+  <table>
+    <tbody>
+      <tr><th>Scope</th><td>One Kafka topic. One Witness instance. <code>.owp</code> proofs land in your nominated sink (S3, NFS, local disk).</td></tr>
+      <tr><th>Duration</th><td>One week from kickoff to first verifiable proof in production.</td></tr>
+      <tr><th>Pricing</th><td><strong>&euro;15&ndash;30K</strong> depending on environment access, integration assistance scope, and whether you need on-site time.</td></tr>
+      <tr><th>Deliverables</th><td>Deployed Witness instance, configuration documented, first <code>.owp</code> verified end-to-end with your stakeholders, knowledge-transfer session.</td></tr>
+      <tr><th>Decision point</th><td>End of pilot &mdash; convert to production deployment under commercial license, or stop. No automatic renewal, no hostage data.</td></tr>
+    </tbody>
+  </table>
+
+  <p>The pilot is deliberately scoped to the smallest unit of work that produces a real, verifiable artefact. You do not need to commit to anything beyond the pilot to start.</p>
+
+  <h2>How it sits in your architecture</h2>
+  <p>Witness is a separate process from your application. It consumes from your Kafka topic via the standard consumer protocol, applies the canonical preimage and signature, batches into chain segments, periodically anchors to an external Time Stamping Authority (RFC 3161), and writes the resulting <code>.owp</code> proof files to a sink you control.</p>
+
+  <pre><code>+-------------------------+        +----------------------+        +-------------------+
+|  Your application(s)    |  --->  |  Your Kafka cluster  |  --->  |  Onde Witness     |
++-------------------------+        +----------------------+        +-------------------+
+                                                                            |
+                                              external TSA  &lt;-- anchor --   |
+                                              (RFC 3161, default daily)     |
+                                                                            v
+                                                             +--------------------------+
+                                                             |  .owp proof files        |
+                                                             |  (your sink: S3 / NFS)   |
+                                                             +--------------------------+</code></pre>
+
+  <p>Application code does not change. Kafka producer/consumer behaviour does not change. Witness is observational from the cluster's point of view. The proof files it produces are the artefact your auditor or regulator examines.</p>
+
+  <h2>Use cases</h2>
+  <ul>
+    <li><strong>Migration verification.</strong> Prove a legacy-to-cloud data migration moved records cleanly, byte for byte, with a verifiable chain spanning the migration window.</li>
+    <li><strong>Continuous audit.</strong> Replace periodic sampled audits with continuous tamper-evident records of every event in the in-scope topics.</li>
+    <li><strong>Regulatory reporting integrity.</strong> Anchor the source events behind a regulatory submission so the regulator can independently verify the underlying records, not just the aggregated submission.</li>
+    <li><strong>Investigation and dispute resolution.</strong> When a counterparty disputes a transaction, hand them a <code>.owp</code> file and the public key and let their team verify independently.</li>
+    <li><strong>Insurance handoffs.</strong> Provide insurers and counsel with cryptographically defensible records of the events leading to a claim.</li>
+  </ul>
+
+  <h2>Buyer profile</h2>
+  <p>The Witness wedge fits buyers who:</p>
+  <ul>
+    <li>Already operate a production Kafka cluster (or equivalent event bus &mdash; Kafka is the v1 adapter; others are on the roadmap).</li>
+    <li>Have a compliance, audit, or regulatory pressure that drives the need for tamper-evident records, not merely operational logs.</li>
+    <li>Have authority to approve a one-week pilot in the &euro;15&ndash;30K range without a board-level procurement cycle.</li>
+    <li>Typically: data platform leads, compliance engineers, audit-defensive operators in financial services, telco, healthcare, or public sector.</li>
+  </ul>
+
+  <h2>What Witness does <em>not</em> do</h2>
+  <div class="callout">
+    <p>Witness is not a fraud-detection system. It does not score transactions, flag anomalies, or compete with platforms like Featurespace or SAS Fraud. Witness is the substrate underneath those systems: the cryptographic record that lets you prove what actually happened, regardless of what any analytical layer concluded.</p>
+    <p>Witness is also not a public service. It is delivered directly to paying pilot customers under commercial license. There is no Docker Hub image, no <code>helm install</code> from a public chart, no self-serve trial. <a href="./contact.html">Contact us</a> to schedule a pilot.</p>
+  </div>
+
+  <h2>Verification stays open</h2>
+  <p>The proof files Witness produces are verifiable using the open-source <a href="./verify.html">Onde Verify</a> tooling &mdash; the Java CLI, the Python reference verifier, or the WebAssembly browser verifier at <a href="https://verify.aryamind.ma/">verify.aryamind.ma</a>. There is no commercial gate on verification. Your auditors and regulators do not need a license to verify. Your counterparties do not need to install anything proprietary. That is the point of the open verification layer.</p>
+
+  <h2>Schedule a pilot conversation</h2>
+  <p>The shortest path is a 30-minute discovery call. We will ask about your Kafka environment, the records that need to be defensible, and the audit or regulatory context. If the fit is right, we will scope a pilot within five business days.</p>
+  <p><a href="./contact.html">Schedule a pilot conversation &rarr;</a></p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>

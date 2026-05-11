@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onde Verify — Open Cryptographic Verification Layer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="The Onde verification layer is open source, infrastructure-free, and verifiable by anyone with the public key. No license required.">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page">
+
+  <h1>Onde Verify</h1>
+  <p>Onde Verify is the open verification layer of the Onde platform. It is published under the Apache 2.0 license, distributed via Maven Central and GitHub Releases, and runnable without any Onde infrastructure or commercial license. Anyone can verify <code>.owp</code> proof files. No license required.</p>
+
+  <h2>The three verifiers</h2>
+  <p>Three independent verifier implementations exist. They produce byte-identical results because they share the canonical preimage definition and the OWP specification. Each one is the right choice for a different scenario.</p>
+
+  <table>
+    <thead>
+      <tr><th>Verifier</th><th>Use when</th><th>Source</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>Java CLI verifier</strong> (<code>onde-verify</code>)</td>
+        <td>Evidence-grade verification &mdash; forensic, audit, regulatory, litigation, insurance handoffs. Full RFC 3161 time-anchor verification. The authoritative implementation.</td>
+        <td><a href="https://github.com/aryamind-tech/onde-verify">aryamind-tech/onde-verify</a></td>
+      </tr>
+      <tr>
+        <td><strong>Python reference verifier</strong> (<code>onde-verify-python</code>)</td>
+        <td>Cross-implementation conformance validation, integration into Python-based data pipelines, second-implementation independence checks.</td>
+        <td><a href="https://github.com/aryamind-tech/onde-verify-python">aryamind-tech/onde-verify-python</a></td>
+      </tr>
+      <tr>
+        <td><strong>WebAssembly browser verifier</strong> (<code>onde-verify-wasm</code>)</td>
+        <td>Public demonstration, ad-hoc inspection, reviewer convenience. Hosted at <a href="https://verify.aryamind.ma/">verify.aryamind.ma</a>.</td>
+        <td><a href="https://github.com/aryamind-tech/onde-verify-wasm">aryamind-tech/onde-verify-wasm</a></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- Verifier-roles statement, post-audit-cycle overlay. The browser
+       demo is correctly scoped; evidence-grade work routes to the Java CLI;
+       Python is for conformance and pipeline integration. This routes
+       customers away from misusing the demo for forensic scenarios. -->
+  <div class="callout evidence-grade">
+    <strong>Choosing the right verifier.</strong>
+    The browser verifier at <a href="https://verify.aryamind.ma/">verify.aryamind.ma</a> is a public demonstration of the verification primitive. For evidence-grade verification &mdash; forensic, audit, regulatory, litigation, insurance &mdash; use the authoritative <a href="https://github.com/aryamind-tech/onde-verify">Java CLI verifier</a>, which ships in your Onde delivery package and handles the full RFC 3161 time-anchor verification path. The Python reference verifier is for cross-implementation conformance validation and integration into Python-based systems.
+  </div>
+
+  <h2>Maven Central coordinates</h2>
+  <p>The open layer artifacts are published to Maven Central from version <code>0.1.0</code> onward. The coordinates are stable; the artifacts are signed with the Aryamind release key (fingerprint on the <a href="./about.html">About</a> page).</p>
+
+  <pre><code>&lt;!-- Cryptographic event engine: canonical preimage, codec, signature
+     scheme, schema/tag/compromise/lifecycle event types, hybrid logical
+     clock. Required transitively by both onde-verify and onde-sdk-java-core. --&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;ma.aryamind.onde&lt;/groupId&gt;
+  &lt;artifactId&gt;onde-protocol&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+&lt;/dependency&gt;
+
+&lt;!-- Verification library + standalone CLI for the .owp proof file format. --&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;ma.aryamind.onde&lt;/groupId&gt;
+  &lt;artifactId&gt;onde-verify&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+&lt;/dependency&gt;
+
+&lt;!-- Open-core SDK: minimal helpers to create, sign, and serialise events. --&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;ma.aryamind.onde&lt;/groupId&gt;
+  &lt;artifactId&gt;onde-sdk-java-core&lt;/artifactId&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+&lt;/dependency&gt;</code></pre>
+
+  <h2>Standalone CLI verifier</h2>
+  <p>The <code>onde-verify</code> CLI is the authoritative evidence-grade verifier. It is published as a signed standalone JAR via GitHub Releases on the <a href="https://github.com/aryamind-tech/onde-verify/releases">aryamind-tech/onde-verify</a> repository. Verify the release signature against the GPG key fingerprint listed on the <a href="./about.html">About</a> page before trusting any binary.</p>
+  <pre><code>java -jar onde-verify-0.1.0.jar verify path/to/proof.owp
+java -jar onde-verify-0.1.0.jar verify path/to/proof.owp --summary html &gt; summary.html
+java -jar onde-verify-0.1.0.jar verify path/to/proof.owp --summary pdf  &gt; summary.pdf</code></pre>
+  <p>The <code>--summary</code> output renders an evidence summary &mdash; producer key fingerprint, chain integrity status, signature verification, time-anchor verification, and chain of custody &mdash; in a format suitable for attaching to an audit, regulatory submission, or legal filing.</p>
+
+  <h2>What the verifier proves</h2>
+  <ul>
+    <li><strong>Chain integrity.</strong> Every event in the proof links to its predecessor by a chain hash; the verifier walks the chain and reports the first failure if any link is broken.</li>
+    <li><strong>Signature verification.</strong> Producer signatures (ECDSA-P256-SHA256) are validated against the public key embedded in the proof.</li>
+    <li><strong>Merkle proof.</strong> The proof's Merkle structure is recomputed and compared to the recorded root.</li>
+    <li><strong>Time anchor.</strong> External RFC 3161 timestamps are validated against the TSA certificate chain. The verifier reports per-anchor attribution.</li>
+    <li><strong>Multi-party verification.</strong> Where multiple signatures are present, each signer is validated independently with attribution.</li>
+  </ul>
+
+  <div class="callout">
+    <strong>What the verifier does <em>not</em> do.</strong>
+    The verifier does not assert that events are <em>true</em> &mdash; only that they have not been altered since the producer signed them. The producer's identity is established by the public key; key trust is the customer's responsibility (e.g., key registration with a regulator, key publication on a trusted channel, or a Web-of-Trust signature). The verifier reports what is cryptographically defensible; it does not extend claims beyond that boundary.
+  </div>
+
+  <h2>Read the specification</h2>
+  <p>The OWP file format and the Onde event protocol are publicly specified. The specification is the source of truth for cross-implementation conformance and for any third party building a verifier or a producer.</p>
+  <ul>
+    <li><a href="https://github.com/aryamind-tech/onde/blob/main/docs/OWP_SPECIFICATION.md">OWP file format specification</a></li>
+    <li><a href="https://github.com/aryamind-tech/onde/blob/main/docs/onde_technical_spec_v3.0.md">Onde technical specification (current tagged version)</a></li>
+    <li><a href="https://github.com/aryamind-tech/onde">aryamind-tech/onde &mdash; meta repository</a></li>
+  </ul>
+
+  <h2>Anyone can verify. No license required.</h2>
+  <p>The verification layer is and will remain Apache 2.0. There is no commercial gate on verification, no telemetry, no phone-home. The verifier runs on your machine, against your file, with your public key, and produces a result you can inspect line-by-line in source. That is the point.</p>
+
+  <p><a href="./contact.html">Have a verification question? Contact us &rarr;</a></p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>

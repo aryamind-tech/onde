@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onde Store — The Event Store That Proves Your Business Logic</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Onde Store is the event store for greenfield event-driven systems where ordering, lineage, and exactly-once aggregation must be cryptographically defensible from day one.">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page">
+
+  <h1>Onde Store</h1>
+  <p class="hero subhero" style="margin:0 0 16pt; font-size:14pt;">
+    Build event-driven systems where ordering and lineage are cryptographically defensible from day one.
+  </p>
+
+  <p>If you are building a new event-driven system &mdash; an insurance claim workflow, a clearing or settlement engine, a healthcare event sequence, a regulated data lineage system &mdash; ordering and provenance are first-class properties of the design. Onde Store is the event store that enforces those properties cryptographically: causal ordering is enforced by the store; lineage is queryable; aggregates are verifiably exactly-once; the chain is signed and anchored from day one.</p>
+
+  <h2>The offer</h2>
+  <table>
+    <tbody>
+      <tr><th>Initial scope</th><td>Production deployment of Onde Store for one bounded context: typed event schemas, causal ordering rules, aggregation pipelines, anchoring cadence, observability wiring.</td></tr>
+      <tr><th>Duration</th><td>Four to six weeks from kickoff to production cutover, depending on integration scope.</td></tr>
+      <tr><th>Pricing</th><td><strong>&euro;50&ndash;100K</strong> initial license; <strong>&euro;100K+/year</strong> enterprise license thereafter. Final pricing scoped to deployment footprint &mdash; <a href="./contact.html">contact us</a> for a written quote.</td></tr>
+      <tr><th>Deliverables</th><td>Deployed Onde Store cluster under your infrastructure controls, schemas and ordering rules in your repository, runbook, observability dashboards, knowledge transfer.</td></tr>
+      <tr><th>Decision point</th><td>End of initial deployment &mdash; convert to multi-year enterprise license or stop. Source disclosure under NDA available on request as part of the commercial license.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>What Onde Store enforces</h2>
+  <ul>
+    <li><strong>Causal ordering.</strong> Events that depend on prior events are ordered consistently with the causal relationship; the store rejects writes that violate the declared causal order rather than silently re-ordering them.</li>
+    <li><strong>Lineage.</strong> Every event references its causal predecessors; lineage queries return the cryptographic chain back to the originating events.</li>
+    <li><strong>Exactly-once aggregation.</strong> Aggregates over event streams are computed deterministically and verifiably; the result includes a cryptographic proof that the aggregate corresponds to exactly the events claimed.</li>
+    <li><strong>Cryptographic chain.</strong> Every event carries a signed chain hash; chains are periodically anchored to external Time Stamping Authorities (RFC 3161) so the anchor itself can be verified independently.</li>
+    <li><strong>Replication with integrity.</strong> Synchronous replication preserves chain integrity across replicas; a corrupted replica is detected by the chain check, not silently masked.</li>
+  </ul>
+
+  <h2>Use cases</h2>
+  <ul>
+    <li><strong>Insurance claim workflows.</strong> Claim events (notice, evidence, decisions, payments) carry a verifiable chain a regulator or counsel can validate years later.</li>
+    <li><strong>Healthcare event sequencing.</strong> Patient-record events ordered by causal precedence, with lineage queryable for clinical audit or research provenance.</li>
+    <li><strong>Financial transaction lineage.</strong> Clearing, settlement, and reconciliation events with cryptographic provenance from origination through to settled state.</li>
+    <li><strong>Regulated data systems.</strong> Anywhere event ordering and lineage are part of the regulatory or contractual obligation, not merely an operational concern.</li>
+  </ul>
+
+  <h2>Buyer profile</h2>
+  <p>The Store wedge fits buyers who:</p>
+  <ul>
+    <li>Are designing a new system (greenfield) or replacing an existing event store as part of a major rebuild.</li>
+    <li>Have ordering, lineage, or exactly-once-aggregation requirements that are part of the regulatory or business-correctness specification, not merely a performance preference.</li>
+    <li>Have authority to approve a &euro;50&ndash;100K initial license and a multi-year enterprise license commitment.</li>
+    <li>Typically: architects, engineering leads, CTOs at companies building event-driven systems where ordering matters.</li>
+  </ul>
+
+  <h2>Witness vs Store &mdash; which is right?</h2>
+  <table>
+    <thead>
+      <tr><th></th><th>Witness</th><th>Store</th></tr>
+    </thead>
+    <tbody>
+      <tr><th>Existing event infrastructure</th><td>Yes (Kafka)</td><td>No (greenfield)</td></tr>
+      <tr><th>Application code changes</th><td>None</td><td>Yes &mdash; Store is the event store</td></tr>
+      <tr><th>Pilot timeline</th><td>One week</td><td>Four to six weeks</td></tr>
+      <tr><th>Initial price band</th><td>&euro;15&ndash;30K</td><td>&euro;50&ndash;100K</td></tr>
+      <tr><th>Lock-in</th><td>Lower &mdash; observational</td><td>Higher &mdash; Store is the store</td></tr>
+      <tr><th>Best for</th><td>Audit / compliance retrofit</td><td>Ordering / lineage by design</td></tr>
+    </tbody>
+  </table>
+
+  <p>If your situation is genuinely between the two, lead with Witness &mdash; the pilot motion is shorter and the risk is bounded. Store is the natural expansion when the next system is being designed.</p>
+
+  <h2>What Store does <em>not</em> do</h2>
+  <div class="callout">
+    <p>Store is not a general-purpose database. It is an event store optimised for ordering, lineage, and verifiability. Workloads that need ad-hoc relational query patterns will use Store as the source of truth and project into a query database.</p>
+    <p>Store is not publicly distributed. It is delivered directly to paying customers under commercial license. There is no Docker Hub image and no self-serve trial. <a href="./contact.html">Contact us</a> to schedule a discovery call.</p>
+  </div>
+
+  <h2>Verification stays open</h2>
+  <p>Events written into Onde Store are exported as <code>.owp</code> proof files for downstream verification. Those files are verifiable using the open-source <a href="./verify.html">Onde Verify</a> tooling. Auditors and regulators do not need a Store license to verify. The chain of custody is independent of the storage system.</p>
+
+  <h2>Schedule a discovery call</h2>
+  <p>Store engagements start with a longer discovery conversation than Witness &mdash; the design is more involved, and we want to understand the system you are building before quoting. Plan on 60 minutes for the first call.</p>
+  <p><a href="./contact.html">Schedule a discovery call &rarr;</a></p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>

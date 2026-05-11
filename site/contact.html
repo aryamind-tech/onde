@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Contact Onde — Pilot Inquiries and Direct Channels</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Contact Aryamind for pilot inquiries, security disclosure, and general questions about Onde.">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page">
+
+  <h1>Contact</h1>
+  <p>Onde is a sales-led product. The fastest path to a real conversation is a 30-minute discovery call. Submit the form below or write directly to one of the addresses; first reply is within one business day.</p>
+
+  <h2>Direct channels</h2>
+  <table>
+    <tbody>
+      <tr><th>Pilot inquiries (sales)</th><td><a href="mailto:pilots@onde.io">pilots@onde.io</a></td></tr>
+      <tr><th>Security disclosure</th><td><a href="mailto:security@onde.io">security@onde.io</a> &mdash; encrypted to the release GPG key (fingerprint on the <a href="./about.html">About</a> page)</td></tr>
+      <tr><th>Press</th><td><a href="mailto:press@onde.io">press@onde.io</a> &mdash; press kit at <a href="./press.html">/press</a></td></tr>
+      <tr><th>General</th><td><a href="mailto:hello@onde.io">hello@onde.io</a></td></tr>
+    </tbody>
+  </table>
+
+  <h2>Pilot inquiry form</h2>
+  <p>The four fields below pre-qualify the conversation. The first answer routes the discovery call to the right pitch (Witness, Store, or "let's discuss"). The use-case description lets us prepare a relevant agenda. We do not subscribe you to anything.</p>
+
+  <!-- Pilot inquiry form. Form action is a placeholder mailto: fallback;
+       the operator must wire a real backend (e.g., Cloudflare Pages
+       Functions, a Formspree-style endpoint, or a custom inbound mail
+       handler). EXECUTION_NOTES.md documents this. The mailto: fallback
+       lets the form work end-to-end during local testing without any
+       backend; the real backend should validate, log, and forward. -->
+  <form class="pilot-inquiry"
+        action="mailto:pilots@onde.io"
+        method="POST"
+        enctype="text/plain"
+        id="pilot-inquiry-form">
+
+    <div class="field">
+      <label for="contact-name">Your name</label>
+      <input type="text" id="contact-name" name="name" required autocomplete="name">
+    </div>
+
+    <div class="field">
+      <label for="contact-email">Work email</label>
+      <input type="email" id="contact-email" name="email" required autocomplete="email">
+    </div>
+
+    <div class="field">
+      <label for="contact-org">Organisation</label>
+      <input type="text" id="contact-org" name="organisation" required autocomplete="organization">
+    </div>
+
+    <div class="field">
+      <label for="contact-role">Your role</label>
+      <input type="text" id="contact-role" name="role" placeholder="e.g. Head of Data Platform, Compliance Engineer, Architect" autocomplete="organization-title">
+    </div>
+
+    <div class="field">
+      <label>Which pitch fits you?</label>
+      <div class="radio-group">
+        <label><input type="radio" name="pitch" value="witness" required> I have existing Kafka and need audit trail (Witness)</label>
+        <label><input type="radio" name="pitch" value="store"> I'm building greenfield and need ordering and lineage (Store)</label>
+        <label><input type="radio" name="pitch" value="discuss"> Not sure yet &mdash; let's discuss</label>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="contact-usecase">Describe your use case</label>
+      <textarea id="contact-usecase" name="usecase" placeholder="What records need to be defensible? What event sources are involved? What is the compliance or audit context?" required></textarea>
+    </div>
+
+    <div class="field">
+      <label for="contact-timeline">Timeline (optional)</label>
+      <input type="text" id="contact-timeline" name="timeline" placeholder="e.g. Pilot in Q2, decision by end of year">
+    </div>
+
+    <button type="submit">Send pilot inquiry</button>
+    <p class="form-note">By submitting this form you agree to receive a single follow-up email from Aryamind to schedule a discovery call. We do not add you to any mailing list.</p>
+  </form>
+
+  <h2>Response SLA</h2>
+  <ul>
+    <li><strong>First reply:</strong> within one business day (Europe/Casablanca timezone, Monday&ndash;Friday).</li>
+    <li><strong>First reply offers:</strong> a 30-minute discovery call within the following week.</li>
+    <li><strong>Pilot scoping:</strong> for qualified prospects, a written pilot scope follows the discovery call within 5 business days.</li>
+  </ul>
+
+  <h2>What to expect on a discovery call</h2>
+  <p>Half the call is questions about your use case &mdash; the records you need to defend, the event sources, the regulatory context, the team. Half is questions you ask us &mdash; the architecture, the cryptographic primitives, the operational footprint, the licensing terms. If at the end the fit is wrong, we say so; if it is right, we propose a pilot scope.</p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>

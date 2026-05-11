@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onde Press Kit</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Press kit for Onde and Aryamind SARL — company description, founder bio, logos, architecture diagrams.">
+<link rel="stylesheet" href="./style.css">
+<style>body { font-family: 'Georgia', 'Times New Roman', serif; }</style>
+</head>
+<body>
+
+<header class="site-header">
+  <div class="site-header-inner">
+    <a class="wordmark" href="./index.html">Onde<span class="tag">Open Notarization for Distributed Events</span></a>
+    <nav class="site-nav">
+      <a href="./verify.html">Verify</a>
+      <a href="./witness.html">Witness</a>
+      <a href="./store.html">Store</a>
+      <a href="./docs.html">Docs</a>
+      <a href="./about.html">About</a>
+      <a class="cta" href="./contact.html">Contact</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page">
+
+  <h1>Press kit</h1>
+  <p>Materials for journalists, analysts, and partners. For interview requests or quotes write to <a href="mailto:press@onde.io">press@onde.io</a>; first reply within one business day.</p>
+
+  <h2>One-liner (50 words)</h2>
+  <p><em>Onde, by Aryamind SARL, is cryptographic evidence infrastructure for regulated industries. Onde produces tamper-evident <code>.owp</code> proof files from event streams; anyone with the public key can verify them, with no Onde software, no infrastructure, and no commercial license required. Witness retrofits Kafka. Store anchors greenfield builds.</em></p>
+
+  <h2>Company description (300 words)</h2>
+  <p><em>Aryamind SARL is a Casablanca-based software engineering company. Its first product is Onde &mdash; cryptographic evidence infrastructure for regulated industries. The starting question Onde answers is the one auditors, regulators, and counterparties keep asking the operators of event-driven systems: when something goes wrong, can you prove your records were never altered?</em></p>
+  <p><em>Onde is built in two layers. The open verification layer (Apache 2.0, published to Maven Central, three independent verifier implementations) is free for anyone to use; auditors and regulators do not need a commercial license to verify Onde proof files. The commercial layer is two products: Onde Witness, which sits next to an existing Kafka cluster and produces verifiable proof of every event without changing application code; and Onde Store, an event store for greenfield event-driven systems where causal ordering, lineage, and exactly-once aggregation must be cryptographically defensible from day one.</em></p>
+  <p><em>Onde proofs are anchored to external Time Stamping Authorities under RFC 3161 on a configurable cadence (default daily). Each anchor is independently verifiable against the TSA's certificate chain. This external time evidence separates Onde from generic audit-log products that cannot be verified independently of the system that produced them.</em></p>
+  <p><em>Aryamind ships Onde under a deliberately conservative engineering discipline: standard cryptographic primitives (ECDSA-P256-SHA256, RFC 3161), publicly specified file format, three independent verifiers so no single piece of code is the trust root, and direct customer delivery of the commercial layer rather than a SaaS or self-serve trial. The company is sales-led; pilots are scoped, time-bounded, and designed to produce a real verifiable artefact within the pilot window.</em></p>
+
+  <h2>Founder bio</h2>
+  <p><strong>Othman Chahboune</strong> &mdash; Founder &amp; Engineer, Aryamind SARL. Background in software architecture, distributed systems, and financial-services platform engineering. Founded Aryamind SARL in 2025 to build Onde. Based in Casablanca.</p>
+  <p>Founder photo: <em>(to be added &mdash; placeholder)</em></p>
+
+  <h2>Logos</h2>
+  <p>Logo SVG creation is deferred. The logo wordmark is the literal text "<strong>Onde</strong>" set in Georgia or Times New Roman; this matches the typographic discipline of the proof artefact and the rest of the marketing surface.</p>
+  <table>
+    <thead><tr><th>Variant</th><th>File</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>Wordmark, light background, SVG</td><td><code>assets/onde-wordmark-light.svg</code></td><td>Placeholder &mdash; SVG creation deferred</td></tr>
+      <tr><td>Wordmark, dark background, SVG</td><td><code>assets/onde-wordmark-dark.svg</code></td><td>Placeholder &mdash; SVG creation deferred</td></tr>
+      <tr><td>Square logo, light background, PNG</td><td><code>assets/onde-square-light.png</code></td><td>Placeholder &mdash; SVG creation deferred</td></tr>
+      <tr><td>Square logo, dark background, PNG</td><td><code>assets/onde-square-dark.png</code></td><td>Placeholder &mdash; SVG creation deferred</td></tr>
+    </tbody>
+  </table>
+  <p class="form-note">When the logo SVGs are ready, drop them into <code>/site/assets/</code> with the filenames above; the table here links to them by path.</p>
+
+  <h2>Architecture diagrams</h2>
+  <p>High-resolution architecture diagrams (PNG and SVG) for the Witness and Store deployment patterns are available on request. <a href="mailto:press@onde.io">Email press@onde.io</a> with the diagrams you need and a use case; we will respond with a download link within one business day.</p>
+
+  <h2>Boilerplate language</h2>
+  <h3>Acceptable phrasings</h3>
+  <ul>
+    <li><em>"Tamper-evident event integrity infrastructure."</em></li>
+    <li><em>"Cryptographic evidence infrastructure for regulated industries."</em></li>
+    <li><em>"Cryptographic chain of custody for digital records."</em></li>
+    <li><em>"Evidence-grade integrity with external time anchoring under RFC 3161."</em></li>
+    <li><em>"Open verification layer; commercial production layer."</em></li>
+  </ul>
+
+  <h3>Phrasings to avoid</h3>
+  <ul>
+    <li><em>"Court-admissible"</em> &mdash; only courts decide admissibility; the marketing copy does not make this claim.</li>
+    <li><em>"Anti-fraud platform"</em> &mdash; wrong competitive set; Onde is the substrate underneath fraud-detection systems, not a competitor to them.</li>
+    <li><em>"Blockchain"</em> or <em>"distributed ledger"</em> &mdash; wrong mental model; Onde is not a consensus system.</li>
+    <li><em>"Audit log"</em> or <em>"audit trail"</em> &mdash; commodity framing that misses the cryptographic point.</li>
+  </ul>
+
+  <h2>Press contact</h2>
+  <p><a href="mailto:press@onde.io">press@onde.io</a> &middot; first reply within one business day.</p>
+
+</main>
+
+<footer class="site-footer">
+  <div class="site-footer-inner">
+    <div>
+      <strong>Aryamind SARL</strong> &middot; Casablanca, Morocco<br>
+      <a href="mailto:pilots@onde.io">pilots@onde.io</a> &middot;
+      <a href="mailto:security@onde.io">security@onde.io</a>
+    </div>
+    <div class="legal">
+      Site copy CC-BY-4.0. Site code Apache 2.0. Onde &reg; is a trademark of Aryamind SARL.
+    </div>
+  </div>
+</footer>
+
+<script src="./script.js" defer></script>
+</body>
+</html>
