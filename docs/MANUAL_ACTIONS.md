@@ -400,14 +400,62 @@ testing + emergency offline issuance.
    `SIGNING_KEY.txt` template and an exported
    `aryamind-release-key.asc` (the public key itself) now ship at the
    root of each delivery-package directory.
-4. **Provision release storage** — `s3://aryamind-onde-releases/` with:
-   - Server-side encryption (SSE-KMS)
-   - Versioning enabled
-   - Indefinite retention (customers may need to audit historical
-     builds)
-   - Restrict access to Aryamind team
-5. **Provision private GHCR org** — `aryamind-private` GitHub org with
-   per-customer teams for Channel A access; bind `GHCR_PAT` secret.
+4. **Provision release storage on Cloudflare R2** —
+   bucket `aryamind-onde-releases`. R2 was picked over AWS S3 per the
+   operator decision "AWS is money, not yet" — it is S3-API-compatible
+   (drop-in `aws s3 cp --endpoint-url ...`) and has free egress, which
+   matters for customer downloads of multi-GB tarballs.
+
+   One-time provisioning:
+   - Create the bucket in Cloudflare dashboard → R2 → Create bucket.
+     Name: `aryamind-onde-releases`. Region: auto.
+   - Enable object versioning + indefinite retention (customers may
+     need to audit historical builds for compliance).
+   - Create an R2 API token scoped to the bucket with Object Read+Write.
+   - Bind GitHub repo secrets on `onde-witness` AND `onde-store`:
+     ```bash
+     for repo in onde-witness onde-store; do
+       gh secret set R2_ACCESS_KEY_ID     --repo aryamind-tech/$repo --body "<r2-access-key-id>"
+       gh secret set R2_SECRET_ACCESS_KEY --repo aryamind-tech/$repo --body "<r2-secret-access-key>"
+       gh secret set R2_ACCOUNT_ID        --repo aryamind-tech/$repo --body "<cloudflare-account-id>"
+     done
+     ```
+
+   The `build-witness.yml` / `build-store.yml` workflows already
+   include a `push_to_r2` boolean input (default `false`). Flip it to
+   `true` per release-run to upload the signed bundle
+   (tarball/archive + .sha256 + cosign sig/cert + cosign-status.txt +
+   SBOM) to `s3://aryamind-onde-releases/{witness,store}/<version>/`.
+
+   Customer-facing Channel B download URLs are generated per-customer
+   as pre-signed R2 URLs (typically 7-day expiry) so revocation is a
+   matter of letting the URL expire — no per-customer bucket policy
+   churn.
+
+5. **Provision private GHCR access** — no separate `aryamind-private`
+   org needed. The existing `aryamind-tech` org has packages-default-
+   private enabled; the build workflows push to
+   `ghcr.io/aryamind-tech/{onde-witness,onde-store}:<version>` and
+   inherit that visibility.
+
+   Per-customer access pattern (one-time setup per pilot):
+   - Add the customer's GitHub user (or team if their org has multiple
+     engineers) as a Collaborator with `read:packages` scope on the
+     witness/store package via the package settings UI.
+   - Customer authenticates their CI with a Personal Access Token they
+     generate themselves (Aryamind never holds the customer's token).
+   - Revocation: remove the collaborator from the package settings.
+
+   Rationale for collapsing the org split: at solo-operator scale a
+   second org adds billing + user-management overhead without material
+   security improvement. The customer's GitHub identity is the
+   audit primitive either way.
+
+   Secret bound on `onde-witness` AND `onde-store`:
+   - `GHCR_PAT` — PAT belonging to a dedicated `aryamind-publisher`
+     bot account (NOT a human's personal token) with `write:packages`
+     scope. Used only by the build workflows' GHCR push step.
+
 6. **Customer onboarding execution** — follow the 6-step procedure in
    `docs/customer-onboarding/image-access.md` per pilot.
 
