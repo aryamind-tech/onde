@@ -3,6 +3,12 @@
 A 1-page architecture summary for technical evaluators. Covers the three deployment tiers,
 the license gradient, the module relationships, and the data flow for each tier.
 
+Onde is tamper-evident event integrity infrastructure. Where fraud detection tells you
+something suspicious happened, Onde helps prove what actually happened — *cryptographically
+defensible*, *evidence-grade*, and verifiable independently of Aryamind. The anchor question
+this architecture answers is: *when something goes wrong, can you prove your records were
+never altered between event and artefact?*
+
 For the formal model, invariants, and component-stack-level detail, see the technical
 specification at `docs/onde_technical_spec_v2.3.docx` (or whichever later version is current).
 

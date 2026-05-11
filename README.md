@@ -2,9 +2,9 @@
 
 **Open Notarization for Distributed Events.**
 
-Cryptographically verifiable event histories — for compliance, audit, and migration
-verification. When you need to prove your event records weren't tampered with, weren't
-silently reordered, and contain everything they should — Onde is the toolchain.
+Tamper-evident event integrity infrastructure. Fraud detection tells you something
+suspicious happened; Onde helps prove what actually happened. When something goes wrong,
+can you prove your records were never altered?
 
 ## What is Onde?
 
@@ -13,20 +13,30 @@ is open-source and infrastructure-free: anyone with the public key can confirm t
 proof file is authentic and untampered, without trusting Aryamind, without trusting the
 producer, without running any Onde infrastructure.
 
-Use cases:
+Anchor question for evaluators: *when something goes wrong — a disputed transaction, a
+regulator request, a litigation hold, a partner claim — can you prove your records were
+never altered between the original event and the artefact you're handing over?*
+
+Use cases — cryptographically defensible, evidence-grade integrity:
 
 - **Compliance audit trails** for regulated workloads (financial services, healthcare, public sector)
 - **Migration verification** — proving data moved cleanly from legacy to cloud, byte for byte
 - **Regulatory evidence** that survives independent verification by auditors and regulators
+- **Investigation and dispute resolution** — provable event history when a claim is contested
+- **Insurance and litigation handoffs** — forensic-grade artefacts auditors and counsel can verify
 - **Long-term verifiable records** that remain valid after the vendor is gone
 
 ## Try it
 
 Drop a `.owp` file at <https://verify.aryamind.ma> (post-launch URL — currently a placeholder
-until the static site lands per prompt 07.03) to see verification work in your browser.
+until the static site lands per prompt 07.03; the long-term marketing URL `verify.onde.io`
+is acquired post-launch) to see verification work in your browser.
 
-To run the 60-second end-to-end demo locally — Kafka events flowing through Onde Witness into
-verifiable proof files:
+**From browser demo to your own proofs.** The drop-and-verify demo only proves *somebody's*
+events; to produce verifiable `.owp` files from *your* event stream, deploy
+[Onde Witness](https://github.com/aryamind-tech/onde-witness) next to your Kafka cluster.
+The 60-second end-to-end demo runs entirely in containers — Kafka events flowing through
+Onde Witness into verifiable proof files:
 
 ```bash
 git clone https://github.com/aryamind-tech/onde-witness.git
@@ -35,7 +45,10 @@ docker compose up
 ```
 
 The demo lands `.owp` files in `./output/` after a few seconds; the included
-`validate-demo.sh` script verifies them with the open-source `onde-verify` CLI.
+`validate-demo.sh` script verifies them with the open-source `onde-verify` CLI. The same
+Kafka adapter that powers the demo is what ships in production — point Witness at your own
+Kafka topic via [`onde-witness/docs/configuration.md`](https://github.com/aryamind-tech/onde-witness/blob/main/docs/configuration.md)
+and you have a pilot.
 
 ## The ecosystem
 
@@ -55,7 +68,7 @@ The demo lands `.owp` files in `./output/` after a few seconds; the included
 | [`onde-witness`](https://github.com/aryamind-tech/onde-witness) | Proof-generation service. Consumes events from external sources (Kafka today; CDC / webhooks / files post-MVP) and produces `.owp` proof files. The entry product. |
 | [`onde-store`](https://github.com/aryamind-tech/onde-store) | Producer-owned verifiable event store with strong guarantees — chain integrity, sync replication, exactly-once aggregation, causal ordering. The greenfield-build product. |
 | [`onde-sdk-java-pro`](https://github.com/aryamind-tech/onde-sdk-java-pro) | Production-grade SDK extensions on top of `onde-sdk-java-core` — fluent producer with batching/retry/idempotency, causal-context propagation, lifecycle integration, aggregation runtime. |
-| [`onde-cli`](https://github.com/aryamind-tech/onde-cli) | Operator CLI — deployment, configuration, administration tooling for Witness and Store. |
+| [`onde-cli`](https://github.com/aryamind-tech/onde-cli) | Operator CLI — deployment, configuration, administration, key rotation, and evidence-package bundling for Witness and Store. Delivered through three channels per Onde technical spec §10.2.1 / D55: container-embedded at `/opt/onde/bin/onde-cli.jar`, standalone signed jar in the delivery package (preferred for audit workstations, GPG-verified), or customer-internal Maven (advanced). |
 | [`onde-adapters`](https://github.com/aryamind-tech/onde-adapters) | Witness input adapters — Kafka today; Postgres CDC, S3 sink, etc. post-MVP. |
 
 **Post-MVP (not in v1 launch):**
@@ -153,8 +166,8 @@ and project-level documentation.
 No commercial module requires another commercial module to build (Witness depends on
 witness-core which lives inside the same multi-module Maven build, not on Store). No Apache
 2.0 module pulls a proprietary artifact at compile time. The historical D20 carry-over
-(SDK wrapping `ProducerContext` from BUSL `onde-store`) was resolved in 07.06 by moving the
-producer wrapper to `onde-sdk-java-pro`.
+(SDK wrapping `ProducerContext` from proprietary `onde-store`) was resolved in 07.06 by
+moving the producer wrapper to `onde-sdk-java-pro`.
 
 ### Internal references
 
