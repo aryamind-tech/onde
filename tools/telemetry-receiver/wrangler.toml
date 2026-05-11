@@ -1,0 +1,25 @@
+name = "onde-telemetry-receiver"
+main = "src/worker.js"
+compatibility_date = "2026-05-11"
+
+# Cloudflare account binding — set via `wrangler login` interactively or
+# via CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN env vars in CI.
+# (CI-deploy from a workflow is not wired in v0.1.0; operator runs
+# wrangler manually per the README.)
+
+[[d1_databases]]
+binding = "DB"                     # exposes env.DB in worker.js
+database_name = "onde-telemetry"
+# database_id is populated by `wrangler d1 create onde-telemetry` —
+# replace the placeholder below with the printed id before first deploy.
+database_id = "REPLACE-WITH-WRANGLER-D1-CREATE-OUTPUT"
+
+# ADMIN_PASSWORD is a secret, NOT a [vars] entry. Bind it once with:
+#   wrangler secret put ADMIN_PASSWORD
+# (the worker reads it as env.ADMIN_PASSWORD inside the auth check)
+
+# Production route binding example (operator finalizes domain in
+# Cloudflare dashboard, then uncomments + adjusts):
+# routes = [
+#   { pattern = "telemetry.aryamind.ma/*", custom_domain = true }
+# ]

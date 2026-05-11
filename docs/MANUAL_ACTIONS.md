@@ -465,19 +465,36 @@ testing + emergency offline issuance.
 
 **Prompts:** 09 + 10 (license / telemetry pair).
 
-**Code shipped:** opt-in `TelemetryReporter` in both Witness and Store
-(default disabled).
+**Code shipped:**
+- opt-in `TelemetryReporter` in both Witness and Store (default
+  disabled — `telemetry.enabled: false` in `witness.yaml` / `store.yaml`).
+- **Receiver:** Cloudflare Worker + D1 schema + basic-auth admin
+  dashboard at `onde/tools/telemetry-receiver/`. Stack picked over a
+  long-running VM because it matches the Cloudflare adoption for §5
+  (verify.aryamind.ma) and §8.4 (R2), and the free tier covers
+  v0.1.0 pilot volume indefinitely.
 
 **Operator actions:**
-1. Stand up endpoint `https://telemetry.aryamind.ma/v1/witness` and
-   `/v1/store` (or the equivalent on `onde.io`).
-2. Endpoint accepts JSON POST with the documented snapshot shape
-   (instance ID UUIDv4, version, topic count, event volume bucket,
-   error counts). No payload data.
+1. Stand up the receiver per `onde/tools/telemetry-receiver/README.md`
+   (one-time, ~15 minutes):
+   ```bash
+   cd onde/tools/telemetry-receiver
+   wrangler login
+   wrangler d1 create onde-telemetry              # paste id into wrangler.toml
+   wrangler d1 execute onde-telemetry --file=schema.sql
+   openssl rand -base64 32 | wrangler secret put ADMIN_PASSWORD
+   wrangler deploy
+   ```
+   Map `telemetry.aryamind.ma` (or apex equivalent) as a Custom Domain
+   in the Cloudflare dashboard (or uncomment the `routes` block in
+   `wrangler.toml`).
+2. Smoke-test the deployed endpoint with the curl recipe in the README
+   (`POST /v1/witness` with a synthetic UUIDv4 snapshot). Confirm a
+   204; visit `/admin` and see the test row.
 3. The reporter is wired but **not scheduled** in v0.1.0 — periodic
    heartbeat scheduling is a follow-up (e.g., `ScheduledExecutorService`
-   in `WitnessServerApplication`). Document in 0.1.x roadmap if customer
-   audit-clause work warrants.
+   in `WitnessServerApplication`). Document in 0.1.x roadmap if
+   customer audit-clause work warrants.
 
 ---
 
