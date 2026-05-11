@@ -1,7 +1,8 @@
 # Onde v0.1.0 — Final Pre-Launch Checklist
 
 **Drafted:** 2026-05-10 (prompt 19, post-audit-cycle overlay applied).
-**Spec at:** v3.1.6 (`docs/onde_technical_spec_v3.0.md`, filename preserved per 09.12 v2 rename freeze).
+**Last refreshed:** 2026-05-11 (LAUNCH.04 Phase 4 — Stage B closeout + Stage C gates).
+**Spec at:** v3.0 (`docs/onde_technical_spec_v3.0.md`; the v3.1.x internal churn was collapsed back to the v3.0 baseline in LAUNCH.01 v2 Phase 0 and never tagged publicly).
 **OWP_SPECIFICATION at:** v1.1.2 (no bump through the audit cycle — wire format unchanged).
 **Findings inventory closure:** F-1 through F-19 RESOLVED, F-7 deferred per D43.4 (customer-signal-driven).
 **Validation gate:** three-way cross-impl harness, 28/28 fixtures, full agreement (Java + Python + WASM).
@@ -179,6 +180,49 @@ For each commercial module — `onde-witness`, `onde-store`,
 
 ## 6. Distribution correctness — open layer
 
+### 6.0 Stage C real-environment validation gates
+
+These gates run AFTER the Stage B closeout push lands (§9 above)
+and BEFORE the §6.1 RC1 staging. They prove that the staged
+infrastructure works under real load against real systems, not
+just locally + in CI.
+
+K8s integration plan (test plan ships at
+`onde-witness/docs/test-plans/k8s-rancher/`):
+
+- [ ] K8s integration test plan executed locally on Rancher Desktop
+      (the prompt 14 / 10.06 90-minute target) and captured
+      expected-output fixtures match real outputs
+- [ ] CI workflow `onde-witness/.github/workflows/k8s-integration.yml`
+      triggered once and green via `kind`
+- [ ] `WITNESS_LICENSE_JWT_CI` secret bound to a long-lived CI test
+      pilot JWT (issued via `onde-license-issuer`)
+
+Performance baselines (benchmarks ship at
+`onde-protocol/src/jmh/java/`, `onde-witness/benchmarks/`,
+`onde-store/benchmarks/`):
+
+- [ ] JMH microbenchmarks run on a reproducible cloud instance;
+      `microbench.json` committed at
+      `onde-protocol/benchmarks/baseline/microbench.json` for the
+      regression CI workflow to consume
+- [ ] Component benchmarks run on representative hardware; real
+      numbers replace the indicative placeholders in
+      `onde/docs/performance.md`
+- [ ] E2E pipeline benchmark (Kafka + Witness + Verify Job) run at
+      least once; `onde-witness/benchmarks/e2e/` outputs captured
+
+Customer-facing demo surface:
+
+- [ ] `verify.aryamind.ma` (or `verify.onde.io`) Cloudflare Pages
+      site is deployed and the WASM verifier works end-to-end
+      against the bundled sample-payments .owp fixtures
+- [ ] `no-network.test.js` deploy gate green on the first real
+      deploy run (verifies zero cross-origin requests; D-WASM trust
+      assertion)
+
+---
+
 ### 6.1 Maven Central RC1 staging
 
 > **Operator action — see `MANUAL_ACTIONS.md`.** The RC1 staging
@@ -272,17 +316,15 @@ Affirmative commercial-channel checks:
 
 ## 8. Spec tag promotion
 
-> **Operator action — see `MANUAL_ACTIONS.md`.** No spec tag has
-> been cut in this MVP wave — the user explicitly forbade tagging
-> from inside this session. The operator promotes `spec-v3.1.6`
-> AFTER this checklist signs off and the RC1 dry-run completes.
+> **Operator action — see `MANUAL_ACTIONS.md` §3.** No spec tag has
+> been cut. The operator promotes `spec-v3.0` AFTER this checklist
+> signs off and the RC1 dry-run completes.
 
-- [ ] `spec-v3.1.6` git tag created in `onde` meta-repo
-      (matches the current document version)
+- [ ] `spec-v3.0` git tag created in `onde` meta-repo
 - [ ] Tag points at HEAD of main, no uncommitted changes
 - [ ] Spec body version, Appendix D changelog, and `pom.xml`
       metadata across publishing modules are consistent
-- [ ] Tag pushed to remote (`git push origin spec-v3.1.6`)
+- [ ] Tag pushed to remote (`git push origin spec-v3.0`)
 - [ ] OWP_SPECIFICATION at v1.1.2 — no companion tag needed (the
       OWP version is embedded in spec Appendix and tracked alongside
       the main tag)
@@ -296,49 +338,49 @@ Affirmative commercial-channel checks:
 > shipped by 09.07.5 Phase 6).**
 
 The push-checklist documents the dependency order, per-repo
-`git push` invocation, post-push CI green-wait, and the special
-`gh repo create` step for `onde-sdk-java-pro-spring-boot-starter`.
+`git push` invocation, post-push CI green-wait, and a per-section
+breakdown for the Tier 1 audit-closure push (already complete) +
+Tier 2 Stage B closeout push.
 
-Current local state at the time of this checklist's draft (the
-operator should verify each row is still accurate before pushing):
+Current local state (verified 2026-05-11 post-LAUNCH.04 — operator
+should re-run `git log @{upstream}..HEAD --oneline` before pushing
+to confirm):
 
-| Repo | Local commits ahead of `origin/main` |
-|------|--------------------------------------|
-| `onde` | 41 |
-| `onde-protocol` | 6 |
-| `onde-verify` | 11 |
-| `onde-verify-python` | 18 |
-| `onde-verify-wasm` | 7 |
-| `onde-sdk-java` | 5 |
-| `onde-store` | 16 |
-| `onde-sdk-java-pro` | 14 |
-| `onde-sdk-java-pro-spring-boot-starter` | 0 (already pushed) |
-| `onde-witness` | 11 |
-| `onde-cli` | 6 |
+| Repo | Local commits ahead of remote |
+|------|-------------------------------|
+| `onde` (meta) | 9 |
+| `onde-witness` | 5 |
+| `onde-store` | 4 |
+| `onde-protocol` | 2 |
+| `onde-sdk-java` | 2 |
+| `onde-verify` | 2 |
+| `onde-verify-wasm` | 2 |
+| `onde-cli` | 0 |
+| `onde-sdk-java-pro` | 0 |
+| `onde-sdk-java-pro-spring-boot-starter` | 0 |
+| `onde-verify-python` | 0 |
 
-Note: at draft time, `onde-sdk-java-pro-spring-boot-starter`
-already exists on GitHub at
-`https://github.com/aryamind-tech/onde-sdk-java-pro-spring-boot-starter`
-and `HEAD` matches `origin/main`. The `gh repo create` step in
-the canonical push-checklist is therefore a NO-OP at v0.1.0
-launch — kept in the push-checklist for the historical record
-and in case a forced re-creation is ever required.
+**Total: 26 commits across 7 repos** — all Stage B closeout work
+(LAUNCH.02 + 03 + 04). The audit-closure wave from the original
+batch has already been pushed in earlier sessions.
 
 Push state sign-off:
 
-- [ ] Walk `onde/docs/audit/push-checklist.md` end-to-end in the
-      documented dependency order
-- [ ] All 10 repos with unpushed commits push cleanly to `main`
+- [ ] Walk `onde/docs/audit/push-checklist.md` "Stage B closeout
+      push" section end-to-end in dependency order (protocol →
+      sdk-java → verify → verify-wasm → witness → store → onde meta)
+- [ ] All 7 repos push cleanly; `git status -sb` reports no
+      `[ahead N]` on any
 - [ ] CI green on every repo's primary workflow after each push
-- [ ] Cross-impl conformance workflows green on the meta-conformance
-      level after the `onde-verify-python` and `onde-verify-wasm`
-      pushes complete:
+      (`gh run list --limit 1 --json conclusion`)
+- [ ] No new red runs on the sibling repos that depend on the
+      pushed ones (`onde-cli`, `onde-sdk-java-pro`,
+      `onde-sdk-java-pro-spring-boot-starter`, `onde-verify-python`)
+- [ ] Cross-impl conformance workflows still green:
       `onde-verify-python/.github/workflows/cross-impl-harness.yml`
       AND `onde-verify-wasm/.github/workflows/wasm-conformance.yml`
-- [ ] No GitHub Actions failures on any repo
-- [ ] `onde-sdk-java-pro-spring-boot-starter` remains visible at
+- [ ] `onde-sdk-java-pro-spring-boot-starter` remains private at
       `https://github.com/aryamind-tech/onde-sdk-java-pro-spring-boot-starter`
-      with PRIVATE visibility post-push
 
 ---
 
@@ -386,18 +428,27 @@ Per 10.01 (marketing site source shipped in `site/`):
 
 ---
 
-## 12. Sales readiness
+## 12. Sales readiness (Stage D)
 
-- [ ] `onde.io` marketing site live and rendering correctly
-- [ ] `verify.onde.io` embedded on home page
+- [ ] `onde.io` (or `aryamind.ma/onde`) marketing site live and
+      rendering correctly
+- [ ] `verify.aryamind.ma` (or `verify.onde.io`) embedded on home page
 - [ ] Demo video recorded and embedded
-- [ ] Pilot inquiry form submits to a real email and works
-      end-to-end
-- [ ] Othman is monitoring `pilots@onde.io` with 24-hour response
-      SLA documented
+- [ ] Pilot inquiry form submits to a real address and works
+      end-to-end — the form action is wired to
+      `site/functions/pilot-inquiry.js` (Cloudflare Pages Function +
+      SendGrid). Smoke-test by submitting via the deployed form and
+      confirming a forwarded email lands at `pilots@aryamind.ma`.
+- [ ] Othman is monitoring `pilots@aryamind.ma` with 24-hour
+      response SLA documented
 - [ ] Pilot SOW template ready (per 10.04 onboarding playbook)
-- [ ] Commercial license agreement template ready (legal-reviewed
-      OR explicitly flagged for legal review before first signature)
+- [ ] Commercial license agreement template legal-reviewed
+      (Moroccan / EU commercial lawyer; see MANUAL_ACTIONS §13).
+      Required for first paid signature.
+- [ ] **E&O (errors and omissions) insurance bound** — €200-500/yr
+      for solo consultant scale; required by most enterprise
+      procurement teams. Operator can launch Phase 1 without it,
+      but Phase 2 commercial conversion needs it in place.
 - [ ] Pricing positioned correctly on the marketing site:
   - Witness pilot: €15-30K
   - Store enterprise: €100K+/year
@@ -507,8 +558,10 @@ have NOT happened and require live system access."
 
 ### 18.1 Done locally (committed but not yet pushed)
 
+**Stage A — original audit-closure batch (already pushed):**
+
 - All audit closures (F-1 — F-19, except F-7 deferred)
-- Spec at v3.1.6 with full Appendix D changelog
+- Spec at v3.0 with full Appendix D changelog
 - OWP_SPECIFICATION at v1.1.2 (no bump needed)
 - Three-way cross-impl harness 28/28 fixtures
 - Spring Boot starter F-16 closures (`OndeRuntimeShutdownLifecycle`,
@@ -526,11 +579,48 @@ have NOT happened and require live system access."
 - 10.04 dual-pitch onboarding playbooks under
   `docs/customer-success/`
 - 10.06 K8s integration test plan
-- 08.01 — 08.05 Store private delivery, deployment,
-  operations, observability, internal package
-- 07.02 — 07.06 Witness private delivery, verify.onde.io
+- 08.01 — 08.05 Store private delivery, deployment, operations,
+  observability, internal package
+- 07.02 — 07.06 Witness private delivery, verify.aryamind.ma
   deployment, customer-facing docs, Witness config reference,
   SDK split verification
+
+**Stage B closeout — committed but NOT yet pushed (26 commits,
+7 repos, see push-checklist.md):**
+
+- License issuer CLI env-var mode + GitHub Actions workflow
+  staged at `/home/othman/projects/onde-license-issuer/`
+- Production license public key (RSA-4096, SHA-256
+  `445ebe2e11ae2c4f148ea1c88f8fc44850c03841657e79f1c5373e57665ed27a`)
+  committed byte-for-byte into both witness-server and store-server
+  resources; `bundledPublicKeyParsesCleanly()` smoke test wired
+- Keyless cosign (`cosign sign-blob --yes`) via Sigstore/Fulcio in
+  both `build-witness.yml` + `build-store.yml`
+- R2 release-storage upload step (`push_to_r2` opt-in, S3-compatible
+  endpoint, default false) in both build workflows
+- GHCR push target switched from `aryamind-private` → `aryamind-tech`
+  org with packages-default-private; per-customer Collaborator
+  access pattern documented
+- Telemetry receiver Cloudflare Worker + D1 schema + basic-auth
+  admin dashboard at `onde/tools/telemetry-receiver/`
+- Pilot inquiry Cloudflare Pages Function at
+  `onde/site/functions/pilot-inquiry.js` (SendGrid forwarder,
+  honeypot defense)
+- No-network deploy gate (Playwright + Chromium request interception)
+  at `onde-verify-wasm/tests/web/no-network.test.js`, wired into
+  `deploy-verify-site.yml`
+- Maven Central deploy workflow_dispatch (`maven-central-deploy.yml`)
+  in all 3 publishers, alongside the existing tag-triggered
+  `release.yml`
+- Sonatype Central Portal migration (LAUNCH.04) — OSSRH was
+  sunset 2025-06-30; pom + workflows now use
+  `central-publishing-maven-plugin 0.10.0` with
+  `server-id: central` and the `OSSRH_TOKEN_USER` /
+  `OSSRH_TOKEN_PASSWORD` secret names
+- Stage B completion ledger at
+  `onde/docs/audit/stage-b-completion.md`
+- Push checklist (`docs/audit/push-checklist.md`) extended with a
+  Stage B closeout section
 
 ### 18.2 Operator action — NOT yet executed
 
@@ -538,25 +628,64 @@ The following are the launch-critical operator-manual steps. See
 `MANUAL_ACTIONS.md` for the checklist of how to execute each one;
 each entry below cross-references the section there.
 
+**Push + account-creation prerequisites (gate everything else):**
+
 | Action | MANUAL_ACTIONS.md section |
 |--------|---------------------------|
-| Push 10 repos with unpushed commits per `push-checklist.md` order | Repository push sequence |
-| Sonatype OSSRH RC1 staging dry-run for 4 open-layer artefacts | Maven Central RC1 |
-| Drop the RC1 staging successfully (proves CI workflow without burning a version) | Maven Central RC1 |
-| Cut `spec-v3.1.6` git tag and push to remote | Spec tag promotion |
-| Maven Central GA publication (after RC1 shake-out) | Maven Central GA |
-| Marketing site DNS / TLS go-live | Marketing site go-live |
-| `verify.onde.io` subdomain go-live (CDN config, asset deployment) | verify.onde.io go-live |
-| First pilot customer kickoff | Customer pilot kickoff |
-| License key issuance for first pilot | License key issuance |
-| Channel A / Channel B image delivery dry-run with synthetic customer | Image delivery dry-run |
-| Press kit publication on `onde.io/press` | Marketing site go-live |
-| Outreach to first 5–15 warm-network targets | Customer pilot kickoff |
-| LinkedIn launch posts (English + French) | Launch announcement |
+| Push 7 repos with Stage B closeout commits per `push-checklist.md` | §2 + `push-checklist.md` Stage B closeout |
+| Create `aryamind-tech/onde-license-issuer` private repo + push staged tree | §7 step 2 |
+| Bind `LICENSE_PRIVATE_KEY` + `ONDE_CROSS_REPO_PAT` on `onde-license-issuer` | §7 step 2 |
+| Cloudflare account + R2 bucket `aryamind-onde-releases` + R2_* secrets on witness/store | §8.4 |
+| Cloudflare account + Pages projects for `site/` and `onde-verify-wasm/web/` | §5 + §12 |
+| Bind `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` on `onde-verify-wasm` | §5 |
+| Bind `SENDGRID_API_KEY` on the `site/` Pages project + verify aryamind.ma sender domain | §12 |
+| Bind `GHCR_PAT` (aryamind-publisher bot) on witness/store | §8.5 |
+| Sonatype Central Portal account + namespace verification | §6 step 1 |
+| Bind `OSSRH_TOKEN_USER` + `OSSRH_TOKEN_PASSWORD` + GPG secrets on 3 publishers | §6 step 3 |
+| `gpg --send-keys 4E31F70388F04EA8` to keys.openpgp.org + keyserver.ubuntu.com | §8.2 |
+| `wrangler deploy` of telemetry receiver + `ADMIN_PASSWORD` secret | §9 |
+| Add favicon.ico + verified sample-payments .owp fixtures to verify-wasm/web | §5 step 5 |
+| Shred local copy of license-issuer-private.pem | §7 step 4 |
 
-The MANUAL_ACTIONS document is the next (and final) artefact to
-ship in this MVP wave; this checklist's references will be live
-once that document lands.
+**Stage C validation (gates Stage E GA):**
+
+| Action | MANUAL_ACTIONS.md section |
+|--------|---------------------------|
+| K8s integration test plan executed on Rancher Desktop | §10 |
+| K8s CI workflow green via `kind` | §10 |
+| JMH microbenchmarks run + `microbench.json` baseline committed | §11 |
+| Component + E2E benchmarks run + real numbers in `docs/performance.md` | §11 |
+| Sonatype Central Portal RC1 staging dry-run + DROP for 3 publishers | §6 step 4 |
+| First Cloudflare Pages deploy of `site/` and `onde-verify-wasm/web/` lands green | §5 + §12 |
+
+**Stage D customer-facing readiness (parallel to Stage C):**
+
+| Action | MANUAL_ACTIONS.md section |
+|--------|---------------------------|
+| Commercial license agreement template legal-reviewed | §13 + §12 |
+| E&O insurance bound | §13 + §12 |
+| Demo video recorded + embedded on marketing site | §12 |
+| First 5–15 warm-network outreach targets identified | §13 |
+| Outreach message templates ready (FR + EN) | §13 (10.04 template) |
+
+**Stage E GA (IRREVERSIBLE — after Stage C green):**
+
+| Action | MANUAL_ACTIONS.md section |
+|--------|---------------------------|
+| Sonatype Central Portal GA Publish for `onde-protocol` + `onde-sdk-java-core` + `onde-verify` | §6 step 5 |
+| Cut `spec-v3.0` git tag and push | §3 |
+| Press kit publication on marketing site `/press` | §12 |
+| LinkedIn launch posts (FR + EN) | §13 |
+| Hacker News / Lobste.rs / relevant subreddit submissions | §13 |
+
+**Stage F first pilot:**
+
+| Action | MANUAL_ACTIONS.md section |
+|--------|---------------------------|
+| License key issuance for first pilot (run `onde-license-issuer` workflow) | §7 step 6 |
+| Channel A or Channel B image delivery dry-run with synthetic customer | §8 |
+| First pilot kickoff (discovery → SoW → deployment per playbook) | §13 |
+| TSA per-pilot configuration | §14 |
 
 ---
 
