@@ -1,0 +1,23 @@
+# Scenario 01 — single-producer happy path.
+# 1000 events, rotated into a single .owp file.
+identity:
+  instance_id: e2e-01-witness
+  signing_key_path: /etc/onde-witness/witness.key
+
+log: e2e-01
+
+input:
+  type: kafka
+  bootstrap_servers: ["kafka:9092"]
+  topics: ["e2e-01-events"]
+  consumer_group: e2e-01-witness
+  starting_offset: earliest
+
+output:
+  type: filesystem
+  path: /var/lib/onde-witness/output
+
+# All 1000 events land in one .owp file.
+rotation:
+  max_event_count: 1000
+  max_size_mb: 0

@@ -223,6 +223,21 @@ Sustained-load soak (plan + orchestration at
       bound. 10-iteration p50 ≤ 100 ms, p99 ≤ 200 ms. Validates the
       F-7 deferral premise (D43.4).
 
+E2E pipeline scenarios (plan + harness at
+`onde/docs/test-plans/e2e/`). **Re-run before every pre-GA pass:**
+
+- [ ] **E2E-01** — single-producer happy path (1000 events, 1 `.owp`,
+      verify CLI VERIFIED)
+- [ ] **E2E-02** — multi-day HLC range (1500 events, 3-day spread,
+      verify CLI VERIFIED)
+- [ ] **E2E-03** — aggregation runtime (4 `AggregationPartialEmissionTest`
+      methods pass; F-18 closure validated)
+- [ ] **E2E-04** — restart and replay (1000 events across SIGKILL,
+      10 `.owp` files, zero duplicates, zero gaps; F-7 deferral
+      validated at pipeline level)
+- [ ] Aggregate summary at `docs/test-plans/e2e/results/e2e-run-*.md`
+      committed for the pre-GA run.
+
 **Pre-first-paid-customer (recommended):**
 
 - [ ] Scenario 01 extended to 72h.
@@ -677,6 +692,7 @@ each entry below cross-references the section there.
 | Component + E2E benchmarks run + real numbers in `docs/performance.md` | §11 |
 | Soak scenario 01 (24h baseline) + baseline-24h.yml committed | §11.5 |
 | Soak scenario 02 (restart recovery at 128 MiB upper bound) — F-7 deferral validation | §11.5 |
+| E2E scenarios 01-04 all green; aggregate summary committed | §11.6 |
 | Sonatype Central Portal RC1 staging dry-run + DROP for 3 publishers | §6 step 4 |
 | First Cloudflare Pages deploy of `site/` and `onde-verify-wasm/web/` lands green | §5 + §12 |
 

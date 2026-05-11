@@ -1,0 +1,5 @@
+# Per-scenario output + per-run results are runtime artifacts; only
+# the .md aggregate summaries under results/ are committed.
+scenarios/*/output/
+scenarios/*/results/
+!scenarios/*/results/.gitkeep

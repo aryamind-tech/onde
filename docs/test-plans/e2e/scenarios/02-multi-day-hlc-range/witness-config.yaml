@@ -1,0 +1,23 @@
+# Scenario 02 — multi-day HLC range.
+# 1500 events, single .owp file. Embedded payload timestamps span
+# 3 days; verifier confirms chain integrity across the full window.
+identity:
+  instance_id: e2e-02-witness
+  signing_key_path: /etc/onde-witness/witness.key
+
+log: e2e-02
+
+input:
+  type: kafka
+  bootstrap_servers: ["kafka:9092"]
+  topics: ["e2e-02-events"]
+  consumer_group: e2e-02-witness
+  starting_offset: earliest
+
+output:
+  type: filesystem
+  path: /var/lib/onde-witness/output
+
+rotation:
+  max_event_count: 1500
+  max_size_mb: 0

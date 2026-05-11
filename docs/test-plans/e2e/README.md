@@ -1,0 +1,89 @@
+# E2E Pipeline Scenarios
+
+Four scripted end-to-end scenarios that exercise the Onde pipeline as
+a system — not as components — against realistic shapes. Sibling test
+plans (K8s integration, JMH benchmarks, soak) cover deployment +
+peak-throughput + sustained-load; these scenarios close the
+"pipeline correctness as a whole" gap.
+
+## Scenarios
+
+| # | Name | What it proves |
+|---|---|---|
+| 01 | [Single-producer happy path](./scenarios/01-single-producer-happy-path/) | Kafka → Witness → `.owp` → verify CLI → VERIFIED, at 1000 events |
+| 02 | [Multi-day HLC range](./scenarios/02-multi-day-hlc-range/) | 1500-event chain across a 3-day wall-clock spread, single archive, verifier integrity holds |
+| 03 | [Aggregation runtime](./scenarios/03-aggregation-runtime/) | `AggregationProducerProcessor` F-18 closure path (`aggregation.partial` lifecycle events, replay byte-determinism) |
+| 04 | [Restart and replay](./scenarios/04-restart-and-replay/) | Witness survives SIGKILL mid-stream + resumes Kafka consumption + zero duplicates + zero gaps across 1000 events |
+
+## Run
+
+Each scenario is self-contained:
+
+```bash
+cd /home/othman/projects/onde/docs/test-plans/e2e
+./scenarios/01-single-producer-happy-path/run.sh
+./scenarios/02-multi-day-hlc-range/run.sh
+./scenarios/03-aggregation-runtime/run.sh
+./scenarios/04-restart-and-replay/run.sh
+```
+
+Each run takes ~30–60 seconds (scenario 04 is longer due to the
+restart phase: ~90s). Results land in
+`scenarios/<scenario>/results/<timestamp>/`.
+
+A "run all" loop is intentional simplicity — each scenario brings up
+its own per-scenario Compose project (`onde-e2e-01`, `…-02`, etc.) so
+serial execution is safe; for parallel execution, run from separate
+shells.
+
+## Prerequisites
+
+- Docker + `docker compose`
+- The Witness Docker image `aryamind/onde-witness:0.1.0-kafka`
+  available locally (built from `onde-witness/docker/Dockerfile`).
+  Confirm with `docker image ls aryamind/onde-witness`.
+- Maven + JDK 21 (scenario 03 invokes `mvn test` against the SDK
+  module).
+
+## Fix-on-the-spot policy (LAUNCH.05)
+
+If any scenario fails on a real run, fix the root cause in the same
+session — production code, harness, or scenario scope. **No
+deferrals, no `@Disabled`, no "documented for follow-up."**
+
+See LAUNCH.05 prompt + `onde-verify-python/findings.md` F-E2E-N
+entries for the closures applied during the initial build.
+
+## Re-run before each pre-GA validation pass
+
+Stage C gate per `onde/docs/pre-launch-checklist.md` §6.0. Run all
+four scenarios green before clicking Publish on the Sonatype Central
+Portal.
+
+## Directory layout
+
+```
+e2e/
+├── README.md                          # this file
+├── lib/
+│   ├── common.sh                      # shared bash helpers
+│   ├── docker-compose.yml             # parameterized Kafka + Witness stack
+│   ├── onde-verify.jar                # Apache 2.0 verifier CLI (reused from sales-demo)
+│   └── witness-key/                   # test signing key (NOT for production)
+│       ├── README.md
+│       ├── witness.key
+│       └── witness.pub
+├── scenarios/
+│   ├── 01-single-producer-happy-path/
+│   │   ├── README.md
+│   │   ├── run.sh
+│   │   ├── expected.yml
+│   │   ├── witness-config.yaml
+│   │   ├── output/                    # .owp files appear here (gitignored)
+│   │   └── results/                   # per-run logs + summary (gitignored)
+│   ├── 02-multi-day-hlc-range/
+│   ├── 03-aggregation-runtime/
+│   └── 04-restart-and-replay/
+└── results/
+    └── e2e-run-*.md                   # aggregate run summaries
+```

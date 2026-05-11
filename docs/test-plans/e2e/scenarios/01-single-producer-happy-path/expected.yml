@@ -1,0 +1,9 @@
+scenario: 01-single-producer-happy-path
+duration_seconds_range: [30, 180]
+event_count: 1000
+expected_owp_files: 1
+verify_result: VERIFIED
+artifacts:
+  - witness.log              # no ERROR / FATAL lines
+  - verify-<basename>.txt    # one per .owp file; Result: VERIFIED
+  - summary.yml              # status: PASS, events_verified == 1000

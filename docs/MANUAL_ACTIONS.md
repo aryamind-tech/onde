@@ -711,6 +711,70 @@ F-7 upper-bound segment size.
 
 ---
 
+## 11.6. E2E pipeline scenarios
+
+**Prompt:** LAUNCH.05 (this entry).
+
+**Rationale:** the audit cycle proved wiring correctness, the
+cross-impl harness proves verifier correctness on pre-generated
+fixtures, the K8s plan proves container deployment, and §11.5 soak
+proves sustained-load behaviour. None of those rigorously exercises
+the **full pipeline as a system** against realistic shapes. E2E
+scenarios close that gap.
+
+**Code shipped:** `onde/docs/test-plans/e2e/`:
+
+- `README.md` — index + run instructions + prerequisites
+- `lib/` — `common.sh` helpers, parameterised `docker-compose.yml`,
+  reused `onde-verify.jar` + signing key from `sales-demo`
+- `scenarios/01-single-producer-happy-path/` — 1000 events, 1 `.owp`
+- `scenarios/02-multi-day-hlc-range/` — 1500 events across 3 days
+  (scope reduced from "multi-anchor temporal" per F-E2E-1)
+- `scenarios/03-aggregation-runtime/` — invokes the
+  `AggregationPartialEmissionTest` (F-18 closure validation)
+  (scope reduced from "Kafka-roundtrip aggregator" per F-E2E-2)
+- `scenarios/04-restart-and-replay/` — SIGKILL Witness mid-stream,
+  resume, 1000 events with zero duplicates / zero gaps (F-7 deferral
+  validated at pipeline level)
+- `results/e2e-run-*.md` — aggregate run summaries
+
+**Latest run (2026-05-11T23:04Z):** all 4 scenarios PASS. Two
+findings (F-E2E-1, F-E2E-2) closed via scope reduction with explicit
+deferral rationale + post-MVP closure paths. One harness bug
+(F-E2E-0) fixed inline. See `docs/test-plans/e2e/results/`.
+
+**Operator actions:**
+
+1. Re-run before each Stage C pre-GA validation pass:
+   ```bash
+   cd onde/docs/test-plans/e2e
+   ./scenarios/01-single-producer-happy-path/run.sh
+   ./scenarios/02-multi-day-hlc-range/run.sh
+   ./scenarios/03-aggregation-runtime/run.sh
+   ./scenarios/04-restart-and-replay/run.sh
+   ```
+2. Confirm each scenario emits `summary.yml` with `status: PASS`
+   under `scenarios/<scenario>/results/<timestamp>/`.
+3. Commit a fresh aggregate summary at
+   `results/e2e-run-<timestamp>.md` for the run.
+
+Operator triggers on-demand. Per-commit CI integration is out of
+scope (the runs take ~3 minutes total wall-clock and would slow
+every CI build without proportional value — Stage C validation is a
+pre-GA gate, not a per-commit gate).
+
+**Customer-disclosure items surfaced by E2E findings:**
+
+- **F-E2E-1**: Witness `.owp` archives are not self-anchored in
+  v0.1.0; pair with Store-side pipeline or wait for the post-MVP
+  Witness `.owp` format bump if forensic-temporal anchoring is a
+  pilot requirement.
+- **F-E2E-2**: `@OndeAggregationProducer` is a library, not a
+  runnable container in v0.1.0; first customer needing it triggers
+  the `onde-aggregator-cli` v0.1.x deliverable.
+
+---
+
 ## 12. Marketing site deployment
 
 **Prompt:** 18 (10.01 marketing site).
@@ -906,7 +970,10 @@ Stage B is **code-side complete** as of 2026-05-11 (see also
     Scenario 02 (restart recovery at 128 MiB upper bound) are the
     pre-pilot acceptance bar. Plan + orchestration + observability
     at `docs/test-plans/soak/`.
-12. **§6** (RC1 dry-run portion) — Sonatype Central Portal RC1
+12. **§11.6** — E2E pipeline scenarios (4 scripted scenarios).
+    Re-run all four green before each pre-GA validation pass. Plan
+    + scenarios at `docs/test-plans/e2e/`.
+13. **§6** (RC1 dry-run portion) — Sonatype Central Portal RC1
     staging for onde-protocol + onde-sdk-java + onde-verify.
     Inspect, drop. Proves the pipeline without committing 0.1.0.
 
