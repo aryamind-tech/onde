@@ -185,12 +185,30 @@ private delivery).
    - `onde-witness/witness-server/src/main/resources/license/license-public-key.pem`
    - `onde-store/store-server/src/main/resources/license/license-public-key.pem`
    Both files have a `README.txt` with the format requirement.
-3. **Build the `aryamind-license-issuer` tool** (off-image — a small CLI
-   that takes customer ID + tier + expiry and emits a signed JWT).
-   Out of scope for v0.1.0 codebase per "no public registry / no
-   self-serve" rule.
+3. **Build the `aryamind-license-issuer` tool** — **DONE.** Python CLI at
+   `onde/tools/license-issuer/issue-license.py` (PyJWT-based,
+   RS256-signed JWT matching the format `LicenseVerifier` expects:
+   `customer_id` + `tier` + `exp` required, `topics` +
+   `events_per_month` optional). Smoke-tested with a throwaway keypair —
+   issue + verify roundtrip passes. Full README + pinned
+   `requirements.txt` ship alongside. Operator runs the CLI on a secure
+   workstation; private key stays in 1Password (path passed as
+   `--private-key` argument; never embedded in the CLI source).
 4. **Per-customer license issuance:** generate JWT on customer pilot
-   signature; deliver via encrypted email or 1Password share.
+   signature using the CLI:
+   ```bash
+   source ~/.aryamind/license-issuer-venv/bin/activate
+   python3 tools/license-issuer/issue-license.py issue \
+       --customer-id "acme-2026-q2-pilot" \
+       --tier pilot --expires-in 90d \
+       --private-key ~/.aryamind/license-issuer-private.pem \
+       --output acme-2026-q2-pilot.jwt
+   ```
+   Deliver the emitted `.jwt` via encrypted email or 1Password share per
+   D55. Renewal: re-run with fresh `--expires-in`; customer rolls the
+   `WITNESS_LICENSE_KEY` / `STORE_LICENSE_KEY` env var. See
+   `tools/license-issuer/README.md` for the full operator playbook
+   (delivery, renewal, compromise mitigation).
 
 ---
 
@@ -212,11 +230,21 @@ private delivery).
 1. **Generate cosign keypair** for image signing. Bind GitHub secrets:
    - `COSIGN_PRIVATE_KEY`, `COSIGN_PASSWORD`
 2. **Generate Aryamind release GPG key** for Channel B `.tar.gz.asc`
-   signatures. Publish public-key fingerprint to:
-   - `SIGNING_KEY.txt` at root of each delivery package
-   - `keys.openpgp.org`
+   signatures — **DONE.** Existing key
+   `92A0F90DEC2F81A258D257514E31F70388F04EA8` (key id `4E31F70388F04EA8`)
+   in operator keyring is the v0.1.0 release signing key. Already
+   documented in `onde-protocol/docs/release-gpg-key.md`. Remaining
+   operator action: publish to `keys.openpgp.org` and `keyserver.ubuntu.com`
+   via `gpg --send-keys 4E31F70388F04EA8 --keyserver <ks>` so customer
+   `gpg --recv-keys` invocations resolve cleanly.
 3. **Replace `{ARYAMIND_SIGNING_KEY_FINGERPRINT}` placeholders** in
-   delivery-package templates (per D55.2, prompt 09.07.4).
+   delivery-package templates (per D55.2, prompt 09.07.4) — **DONE.**
+   Real fingerprint substituted in
+   `onde-witness/docs/delivery-package/cli/README.md` and
+   `onde-store/docs/delivery-package/cli/README.md`. The full
+   `SIGNING_KEY.txt` template and an exported
+   `aryamind-release-key.asc` (the public key itself) now ship at the
+   root of each delivery-package directory.
 4. **Provision release storage** — `s3://aryamind-onde-releases/` with:
    - Server-side encryption (SSE-KMS)
    - Versioning enabled
