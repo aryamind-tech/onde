@@ -127,18 +127,52 @@ gh repo view aryamind-tech/onde-sdk-java-pro-spring-boot-starter
 - `/home/othman/projects/onde-verify-wasm/web/sample-payments.owp`
   + `sample-payments-tampered.owp`
 - `/home/othman/projects/onde-verify-wasm/tests/web/canary.js`
+  (cross-impl verdict canary — runs WASM directly, no browser)
+- `/home/othman/projects/onde-verify-wasm/tests/web/no-network.test.js`
+  (CI-only Playwright + Chromium gate — loads the page in a real
+  browser, intercepts requests, FAILS the deploy if any cross-origin
+  fetch leaks. Belt-and-suspenders alongside CSP `connect-src 'self'`.)
 
 **Operator actions:**
-1. Register `onde.io` domain (or use `verify.aryamind.ma` until owned).
-2. Set up Cloudflare account; create Pages project `verify-onde-io`.
-3. Generate Cloudflare API token (scoped to Pages); bind GitHub secrets:
-   - `CLOUDFLARE_API_TOKEN`
-   - `CLOUDFLARE_ACCOUNT_ID`
-4. Configure DNS: `verify.onde.io` CNAME to Cloudflare Pages target.
-5. Add `web/favicon.ico` binary (creative work; not in repo).
-6. Trigger first deploy via `workflow_dispatch` or push to main.
-7. Browser-devtools verification: zero outbound requests after page load
-   (Phase 5 acceptance criterion).
+
+1. Register `onde.io` (or use `verify.aryamind.ma` until owned).
+
+2. Set up Cloudflare account; create Pages project named `verify-onde-io`
+   (the workflow targets this name; update both if you rename).
+
+3. Generate a Cloudflare API token scoped to **Pages — Edit** on the
+   Aryamind account; bind GitHub repo secrets:
+   ```bash
+   gh secret set CLOUDFLARE_API_TOKEN  --repo aryamind-tech/onde-verify-wasm --body "<token>"
+   gh secret set CLOUDFLARE_ACCOUNT_ID --repo aryamind-tech/onde-verify-wasm --body "<account-id>"
+   ```
+
+4. Configure DNS: `verify.onde.io` (or `verify.aryamind.ma`) CNAME to
+   the Cloudflare Pages auto-generated `verify-onde-io.pages.dev`
+   target.
+
+5. **Creative-work prerequisites** — drop these binaries into
+   `onde-verify-wasm/web/` (or `tests/web/fixtures/` for the canary
+   fallback corpus) and commit:
+   - `web/favicon.ico` — 32×32 + 16×16 ICO. Brand mark; not in scope
+     for code. Index.html references it via `<link rel="icon"
+     href="./favicon.ico">`.
+   - `web/sample-payments.owp` — synthetic VALID proof file the demo
+     loads when the visitor clicks "Try our valid sample". Already
+     present.
+   - `web/sample-payments-tampered.owp` — synthetic TAMPERED proof
+     file for the "Try the tampered sample" demo path. Already present.
+
+6. Trigger first deploy via `workflow_dispatch` on the
+   `Deploy verify.onde.io` workflow, or push to `main` with a change
+   under `web/**` / `src/**` / `Cargo.{toml,lock}` / `tests/web/**`.
+
+7. **Browser-devtools verification (manual smoke after deploy lands):**
+   open the deployed page, hit F12 → Network, hard-reload, then upload
+   a sample .owp. Confirm zero requests target non-same-origin URLs.
+   The CI step `No-outbound-network trust assertion` performs the same
+   check programmatically and blocks the deploy on regression, so this
+   step is post-deploy belt-and-suspenders.
 
 ---
 
