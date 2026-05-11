@@ -144,26 +144,78 @@ gh repo view aryamind-tech/onde-sdk-java-pro-spring-boot-starter
 
 ## 6. Maven Central release (deferred per user instruction)
 
-**Prompt:** 03 (07.01 setup) + 20 (Maven Central 0.1.0 release) —
-**SKIPPED** in this batch.
+**Prompts:** 03 (07.01 setup) + 20 (Maven Central 0.1.0 release) — the
+release **trigger** stays operator-only. The publishing infrastructure
+itself (workflows, pom profiles, GPG plumbing) is code-complete.
 
-**When ready, separately:**
-- Set up Sonatype OSSRH account for `ma.aryamind.onde` namespace
-  (already locked per `pom.xml` files in `onde-protocol`, `onde-verify`,
-  `onde-sdk-java-core`).
-- Generate Aryamind release GPG key (separate from the per-customer
-  license-issuance key); publish public key to `keys.openpgp.org`.
-- Bind GitHub Actions secrets:
-  - `OSSRH_USERNAME`, `OSSRH_PASSWORD`
-  - `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`
-- RC1 dry-run: stage `0.1.0-RC1` for protocol, verify, sdk-java-core;
-  inspect; drop. Proves the pipeline without committing 0.1.0.
-- 0.1.0 promotion: stage `0.1.0`, release (irreversible), wait for
-  search.maven.org sync (~4 hours), verify resolvability from a fresh
-  Maven project.
+**Publishing repos** (Apache 2.0 — public on Maven Central under
+`ma.aryamind.onde`):
+- `onde-protocol`
+- `onde-sdk-java`
+- `onde-verify`
+
+NOT publishing to Maven Central (proprietary commercial tier):
+- `onde-store`, `onde-witness`, `onde-sdk-java-pro`,
+  `onde-sdk-java-pro-spring-boot-starter`, `onde-cli` — delivered via
+  private channels (GHCR containers + signed tarballs per D55).
+
+**Workflows in each publishing repo:**
+- `.github/workflows/release.yml` — tag-triggered (`v*`). Dormant until
+  the operator pushes a tag.
+- `.github/workflows/maven-central-deploy.yml` — `workflow_dispatch`
+  with `version` + `dry_run` inputs. Preferred path for the RC1 dry-run
+  + GA promotion because it avoids creating tags during the dry-run
+  cycle. Both modes stage to OSSRH and stop — `autoReleaseAfterClose`
+  is `false` in the pom `release` profile, so promotion is always a
+  separate manual click in the Sonatype web UI.
+
+**Operator actions (sequential):**
+1. Set up Sonatype OSSRH account for `ma.aryamind.onde` namespace
+   (already locked in pom.xml `<groupId>` of all three publishers).
+2. Generate the Aryamind release GPG key — **DONE**. Existing key
+   `92A0F90DEC2F81A258D257514E31F70388F04EA8`. Publish to
+   `keys.openpgp.org` and `keyserver.ubuntu.com`.
+3. Bind GitHub Actions secrets on each publishing repo:
+   - `OSSRH_USERNAME`   Sonatype OSSRH user-token username
+   - `OSSRH_TOKEN`      Sonatype OSSRH user-token password
+   - `GPG_PRIVATE_KEY`  ASCII-armored export of the key above
+   - `GPG_PASSPHRASE`   passphrase for the signing key
+   ```bash
+   for repo in onde-protocol onde-sdk-java onde-verify; do
+     gh secret set OSSRH_USERNAME   --repo aryamind-tech/$repo --body "<token-user>"
+     gh secret set OSSRH_TOKEN      --repo aryamind-tech/$repo --body "<token-password>"
+     gh secret set GPG_PRIVATE_KEY  --repo aryamind-tech/$repo < release-key.asc
+     gh secret set GPG_PASSPHRASE   --repo aryamind-tech/$repo --body "<passphrase>"
+   done
+   ```
+4. **RC1 dry-run** (three repos, in dependency order):
+   ```
+   github.com → aryamind-tech/onde-protocol → Actions →
+     "Maven Central Deploy (manual)" → Run workflow
+       version = 0.1.0-RC1
+       dry_run = true     # leaves the staging repo for you to DROP
+   ```
+   Then repeat for `onde-sdk-java`, then `onde-verify`. After each run,
+   visit https://s01.oss.sonatype.org/#stagingRepositories, inspect the
+   staged contents, and DROP (not Release) the staging repo. This
+   proves the pipeline end-to-end without committing the version to
+   Maven Central.
+5. **0.1.0 GA** (Stage E — IRREVERSIBLE). Same workflow with
+   `version=0.1.0`, `dry_run=false`. After the workflow lands a fresh
+   staging repo, verify contents one more time, then click **Release**
+   in the Sonatype UI. Wait ~4 hours for search.maven.org sync; verify
+   resolvability from a fresh Maven project.
 
 This is the only step in the launch sequence with no rollback. Treat
 with appropriate care.
+
+**Note on Sonatype Central Portal migration:** existing pom.xml
+`<distributionManagement>` and both workflows target legacy OSSRH
+(`s01.oss.sonatype.org`, `server-id: ossrh`). Sonatype is migrating
+new projects to the Central Portal (`central.sonatype.com`). The
+migration is a coordinated change to pom.xml + both workflows + new
+secret names; defer until RC1 dry-run reveals whether legacy OSSRH is
+still accepting new namespaces in 2026.
 
 ---
 
