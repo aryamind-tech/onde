@@ -1,0 +1,482 @@
+# MANUAL_ACTIONS.md — Operator Tasks Required Before v0.1.0 Launch
+
+**Compiled:** 2026-05-11
+**Source:** Aggregated from the `ordered-remaining-mvp-prompts/` execution
+batch (16 prompts: 02, 05–19) where every code/doc deliverable shipped to
+the local working tree but operator-only actions (deploys, account setup,
+key generation, customer outreach, public registry pushes, etc.) were
+deliberately deferred per the user instruction "execute just the changes
+in code, write a doc about the remaining manual actions."
+
+Each section below names the prompt that produced the deferral, the
+specific action required, and where the relevant code/docs/scripts live.
+Run these in roughly the order presented; cross-references between
+sections are explicit.
+
+---
+
+## 0. Pre-launch state snapshot
+
+All 16 prompts in the ordered batch are **code-complete locally**.
+Aggregate unpushed-commit count across the 11 repos (verified 2026-05-11):
+
+| Repo | Unpushed commits |
+|---|---|
+| `onde` (meta) | 42 |
+| `onde-store` | 16 |
+| `onde-sdk-java-pro` | 14 |
+| `onde-verify` | 11 |
+| `onde-witness` | 11 |
+| `onde-verify-python` | 18 |
+| `onde-verify-wasm` | 7 |
+| `onde-protocol` | 6 |
+| `onde-cli` | 6 |
+| `onde-sdk-java` | 5 |
+| `onde-sdk-java-pro-spring-boot-starter` | 0 (already in sync) |
+
+**Total: 136 unpushed commits across 10 repos.**
+
+Skipped prompts per user instruction: **00, 01** (already executed in the
+prior session); **03 (07.01 Maven Central setup), 04 (09.04 spec tag),
+20 (Maven Central 0.1.0 release)** — explicit "no Maven Central push,
+no tags, no manual actions" exclusion.
+
+---
+
+## 1. Decision required — Pkcs11EventSigner visibility
+
+**Prompt:** 02 (07.06 verification) + retroactively in `onde-sdk-java`.
+
+**What happened:** Local commit `cbba966` in `onde-sdk-java` widens
+`Pkcs11EventSigner.privateKey()` from package-private to public, with a
+javadoc explaining the broader caller set (Witness, Store, Spring starter)
+and the security invariant (SunPKCS11 handle; key material stays in HSM).
+Without this widening, the Spring Boot starter fails to compile because
+`OndeAutoConfiguration.java:265` calls it across the package boundary.
+
+**Operator decision required:**
+1. **ACCEPT** the widening as the F-19 closure (recommended — matches
+   D52 design intent + Spring starter dependency).
+2. OR roll the widening back and pick an alternative wiring
+   (factory in `Pkcs11KeyGenerator`, restructure starter, etc.).
+
+**Code:** `/home/othman/projects/onde-sdk-java/src/main/java/io/onde/sdk/pkcs11/Pkcs11EventSigner.java`
+
+---
+
+## 2. Push state (Tier 2 in `push-checklist.md`)
+
+**Prompt:** 09.07.5 Phase 6 (already drafted) + ALL prompts in this batch.
+
+**Required:** Push the 136 local commits across 10 repos to GitHub.
+
+**Reference:** Full sequenced checklist at
+`/home/othman/projects/onde/docs/audit/push-checklist.md` (drafted by
+09.07.5; later updates by 09.07.1.2 / 09.07.6 / 02). The push order
+matters — push in the dependency order documented there.
+
+**Skip in checklist (now obsolete):** the `gh repo create
+aryamind-tech/onde-sdk-java-pro-spring-boot-starter` step. That repo
+**already exists on GitHub and is in sync**. Don't re-create.
+
+**Pre-push verification (per `push-checklist.md` §"Pre-push verification"):**
+all repos `mvn verify` / `cargo test` / harness green, no `@Disabled`
+remaining, cross-impl 28/28 three-way, spec at v3.1.6, OWP at v1.1.2.
+
+---
+
+## 3. Spec tag promotion (deferred per user instruction)
+
+**Prompt:** 04 (09.04 spec tag) — **SKIPPED** in this batch.
+
+**Required when ready:**
+```bash
+cd /home/othman/projects/onde
+git tag -s spec-v3.1.6 -m "Onde technical spec v3.1.6"
+git push origin spec-v3.1.6
+```
+
+Gated on:
+- All §2 pushes complete (above)
+- 07.01 RC1 dry-run complete (§6 below)
+- F-7 explicit acceptance signed off (per `pre-launch-checklist.md` §11)
+
+---
+
+## 4. New repo creation (already done — verify only)
+
+**Prompt:** 09.11.0a (earlier session).
+
+`aryamind-tech/onde-sdk-java-pro-spring-boot-starter` is already created
+and `HEAD == origin/main`. Verify visibility is **private** to match the
+proprietary commercial tier per §10.3.
+
+```bash
+gh repo view aryamind-tech/onde-sdk-java-pro-spring-boot-starter
+```
+
+---
+
+## 5. WASM verifier deployment (`verify.aryamind.ma`)
+
+**Prompt:** 05 (07.03 verify-onde-io deployment).
+
+**Code shipped locally:**
+- `/home/othman/projects/onde-verify-wasm/.github/workflows/deploy-verify-site.yml`
+- `/home/othman/projects/onde-verify-wasm/web/{index.html,main.js,style.css}`
+- `/home/othman/projects/onde-verify-wasm/web/sample-payments.owp`
+  + `sample-payments-tampered.owp`
+- `/home/othman/projects/onde-verify-wasm/tests/web/canary.js`
+
+**Operator actions:**
+1. Register `onde.io` domain (or use `verify.aryamind.ma` until owned).
+2. Set up Cloudflare account; create Pages project `verify-onde-io`.
+3. Generate Cloudflare API token (scoped to Pages); bind GitHub secrets:
+   - `CLOUDFLARE_API_TOKEN`
+   - `CLOUDFLARE_ACCOUNT_ID`
+4. Configure DNS: `verify.onde.io` CNAME to Cloudflare Pages target.
+5. Add `web/favicon.ico` binary (creative work; not in repo).
+6. Trigger first deploy via `workflow_dispatch` or push to main.
+7. Browser-devtools verification: zero outbound requests after page load
+   (Phase 5 acceptance criterion).
+
+---
+
+## 6. Maven Central release (deferred per user instruction)
+
+**Prompt:** 03 (07.01 setup) + 20 (Maven Central 0.1.0 release) —
+**SKIPPED** in this batch.
+
+**When ready, separately:**
+- Set up Sonatype OSSRH account for `ma.aryamind.onde` namespace
+  (already locked per `pom.xml` files in `onde-protocol`, `onde-verify`,
+  `onde-sdk-java-core`).
+- Generate Aryamind release GPG key (separate from the per-customer
+  license-issuance key); publish public key to `keys.openpgp.org`.
+- Bind GitHub Actions secrets:
+  - `OSSRH_USERNAME`, `OSSRH_PASSWORD`
+  - `GPG_PRIVATE_KEY`, `GPG_PASSPHRASE`
+- RC1 dry-run: stage `0.1.0-RC1` for protocol, verify, sdk-java-core;
+  inspect; drop. Proves the pipeline without committing 0.1.0.
+- 0.1.0 promotion: stage `0.1.0`, release (irreversible), wait for
+  search.maven.org sync (~4 hours), verify resolvability from a fresh
+  Maven project.
+
+This is the only step in the launch sequence with no rollback. Treat
+with appropriate care.
+
+---
+
+## 7. License key infrastructure (commercial layer)
+
+**Prompts:** 09 (07.02 Witness private delivery) + 10 (08.01 Store
+private delivery).
+
+**Code shipped:**
+- `onde-witness/witness-server/src/main/java/io/onde/witness/license/{LicenseKey,LicenseVerifier,LicenseVerificationException}.java`
+- `onde-store/store-server/src/main/java/io/onde/store/license/...` (mirror)
+- Placeholder license-public-key PEMs in both repos' `src/main/resources/license/`
+
+**Operator actions:**
+1. **Generate the Aryamind license-issuance keypair** (RSA, 2048-bit
+   minimum, 4096-bit recommended). Private key stays in 1Password / HSM /
+   secret manager — never on disk in version control.
+2. **Replace the placeholder public-key PEMs** in:
+   - `onde-witness/witness-server/src/main/resources/license/license-public-key.pem`
+   - `onde-store/store-server/src/main/resources/license/license-public-key.pem`
+   Both files have a `README.txt` with the format requirement.
+3. **Build the `aryamind-license-issuer` tool** (off-image — a small CLI
+   that takes customer ID + tier + expiry and emits a signed JWT).
+   Out of scope for v0.1.0 codebase per "no public registry / no
+   self-serve" rule.
+4. **Per-customer license issuance:** generate JWT on customer pilot
+   signature; deliver via encrypted email or 1Password share.
+
+---
+
+## 8. Private container delivery infrastructure
+
+**Prompts:** 09 (07.02) + 10 (08.01).
+
+**Code shipped:**
+- `onde-witness/.github/workflows/build-witness.yml` (build + SBOM +
+  cosign + workflow artifact + optional GHCR push)
+- `onde-store/.github/workflows/build-store.yml` (mirror)
+- `onde-witness/docs/customer-onboarding/image-access.md` (6-step
+  procedure)
+- `onde-witness/docs/delivery-package/cli/README.md` (GPG verification
+  recipe template)
+- `onde-store/docs/delivery-package/cli/README.md` (mirror)
+
+**Operator actions:**
+1. **Generate cosign keypair** for image signing. Bind GitHub secrets:
+   - `COSIGN_PRIVATE_KEY`, `COSIGN_PASSWORD`
+2. **Generate Aryamind release GPG key** for Channel B `.tar.gz.asc`
+   signatures. Publish public-key fingerprint to:
+   - `SIGNING_KEY.txt` at root of each delivery package
+   - `keys.openpgp.org`
+3. **Replace `{ARYAMIND_SIGNING_KEY_FINGERPRINT}` placeholders** in
+   delivery-package templates (per D55.2, prompt 09.07.4).
+4. **Provision release storage** — `s3://aryamind-onde-releases/` with:
+   - Server-side encryption (SSE-KMS)
+   - Versioning enabled
+   - Indefinite retention (customers may need to audit historical
+     builds)
+   - Restrict access to Aryamind team
+5. **Provision private GHCR org** — `aryamind-private` GitHub org with
+   per-customer teams for Channel A access; bind `GHCR_PAT` secret.
+6. **Customer onboarding execution** — follow the 6-step procedure in
+   `docs/customer-onboarding/image-access.md` per pilot.
+
+---
+
+## 9. Telemetry endpoint
+
+**Prompts:** 09 + 10 (license / telemetry pair).
+
+**Code shipped:** opt-in `TelemetryReporter` in both Witness and Store
+(default disabled).
+
+**Operator actions:**
+1. Stand up endpoint `https://telemetry.aryamind.ma/v1/witness` and
+   `/v1/store` (or the equivalent on `onde.io`).
+2. Endpoint accepts JSON POST with the documented snapshot shape
+   (instance ID UUIDv4, version, topic count, event volume bucket,
+   error counts). No payload data.
+3. The reporter is wired but **not scheduled** in v0.1.0 — periodic
+   heartbeat scheduling is a follow-up (e.g., `ScheduledExecutorService`
+   in `WitnessServerApplication`). Document in 0.1.x roadmap if customer
+   audit-clause work warrants.
+
+---
+
+## 10. Kubernetes integration test plan execution
+
+**Prompt:** 14 (10.06 K8s integration test plan).
+
+**Code shipped:** complete artefact bundle at
+`/home/othman/projects/onde-witness/docs/test-plans/k8s-rancher/`:
+- `README.md` (~480 lines, customer-facing plan)
+- `manifests/` (9 YAML files: namespace, Kafka, PVC, Witness deployment,
+  license secret, producer Jobs, verify Job)
+- `expected-output/` (4 fixtures showing PASS/FAIL/restart-resilience
+  output)
+- `.github/workflows/k8s-integration.yml` (kind-based nightly CI)
+
+**Operator actions:**
+1. **Issue a long-lived CI test pilot JWT** against the production
+   license issuer (per §7 above); bind as GitHub secret
+   `WITNESS_LICENSE_JWT_CI`.
+2. **Run the plan locally once** on Rancher Desktop to validate it
+   end-to-end (the prompt's 90-minute target). Capture real outputs
+   to replace any indicative bits in `expected-output/`.
+3. **Bind `LATEST_BUILD_RUN_ID`** secret to a known-green Witness build
+   run id for the CI workflow's image fetch.
+4. **Trigger the CI workflow** once to confirm green.
+
+---
+
+## 11. Performance benchmarks
+
+**Prompt:** 16 (10.03 load testing suite).
+
+**Code shipped:**
+- JMH microbenchmarks in `onde-protocol/src/jmh/java/io/onde/protocol/bench/`
+  (Signing, Verification, Hashing, Merkle — 4 classes, compile-verified)
+- Component benchmark scripts in `onde-store/benchmarks/`,
+  `onde-witness/benchmarks/`
+- E2E pipeline benchmark in `onde-witness/benchmarks/e2e/`
+- Regression CI workflow in `onde-protocol/.github/workflows/perf-regression.yml`
+- `onde/docs/performance.md` with PLACEHOLDER numbers explicitly marked
+  as indicative
+
+**Operator actions:**
+1. **Run JMH microbenchmarks on a reproducible cloud instance:**
+   `mvn -P jmh test -DjmhFormat=json -DjmhOutput=microbench.json`.
+   Commit the result as `onde-protocol/benchmarks/baseline/microbench.json`
+   for regression CI.
+2. **Run component benchmarks on representative hardware** (per the
+   scenario YAMLs). Capture real numbers; replace the indicative
+   placeholders in `onde/docs/performance.md`.
+3. **Run E2E pipeline benchmark** (Kafka + Witness + Verify Job).
+4. **Schedule periodic re-runs:** nightly on main, weekly comprehensive,
+   pre-release manual trigger.
+
+---
+
+## 12. Marketing site deployment
+
+**Prompt:** 18 (10.01 marketing site).
+
+**Code shipped:**
+- `/home/othman/projects/onde/site/` — 15 files: 4 Phase 1 pages
+  (index, verify, about, contact), 4 Phase 2 pages (witness, store,
+  docs, press), shared `style.css` + `script.js`, blog posts (Phase 1
+  + Phase 2 launch announcements), demo video script.
+- Pilot inquiry form with placeholder `mailto:pilots@onde.io` action.
+
+**Operator actions:**
+1. **Domain acquisition.** Register `onde.io` if available; otherwise
+   start on `aryamind.ma/onde` and migrate later.
+2. **Static-site host setup.** Cloudflare Pages or Netlify — point at
+   `/site/` directory. Same Cloudflare account as `verify.onde.io` is
+   fine.
+3. **Logo SVG creation.** Placeholders are in `site/assets/README.md`;
+   actual logo SVG is creative work, not in scope for the codebase.
+4. **Founder photo for press kit and about page.**
+5. **Pilot inquiry backend.** Replace the `mailto:` form action with
+   either:
+   - Cloudflare Pages Functions handler that emails Othman
+   - Formspree or similar form-handling SaaS
+   - Custom inbound handler on `pilots@onde.io`
+6. **Demo video recording** (2-3 min per script in
+   `site/blog/demo-video-script.md`). Storyboard + recording
+   checklist are ready.
+7. **Phase 1 launch announcement distribution** — LinkedIn (French +
+   English), Hacker News (Show HN), Lobste.rs, relevant subreddits.
+   Don't blast on day 1; queue warm-network outreach first.
+8. **Phase 2 launch coordination** — gated on commercial layer pilot
+   readiness (license issuer + delivery package shipped); typically
+   2-4 weeks after Phase 1.
+
+---
+
+## 13. Customer onboarding execution
+
+**Prompt:** 17 (10.04 onboarding playbook).
+
+**Code shipped:** Two playbooks + shared content + 8 templates at
+`/home/othman/projects/onde/docs/customer-success/`.
+
+**Operator actions:**
+1. **Legal review** of contract templates (MSA, SoW, Software License
+   Terms, DPA, liability terms) — engage a Moroccan/EU commercial
+   lawyer once; reuse for subsequent customers.
+2. **E&O insurance** (~€200-500/year for solo consultant; required by
+   most enterprise customer procurement teams).
+3. **First-pilot outreach.** Use warm network introductions to forensic
+   accounting firms, regulated financial services architects, pharma
+   supply-chain leads, legal-tech, GovTech per the tier-1 customer
+   profile in the playbook overlays.
+4. **Execute the playbook stages** for each prospect: Discovery →
+   Qualification → Proposal → Contract → Kickoff → Deployment →
+   Validation → Wrap-up → Conversion.
+
+---
+
+## 14. Time-anchoring TSA configuration
+
+**Prompt:** 09.07.1.2 (F-17 closure, prior session) + customer-pilot
+guidance from prompt 17 (10.04).
+
+**Default state:** Onde Store ships with time-anchoring **default-enabled**
+using FreeTSA + DigiCert as bundled defaults. On first start, operators
+see a stderr notice instructing them to configure a contracted TSA
+before going live.
+
+**Operator actions per pilot customer:**
+1. Help customer pick an appropriate TSA for their jurisdiction (EU
+   national TSA, DigiCert EU, Sectigo, Comodo, etc.). Guidance in
+   `onde/docs/customer-success/shared/time-anchoring-config.md`.
+2. Configure customer node with `timeAnchoring.tsaUrl=<customer-TSA>`
+   override before go-live.
+3. Customer egress allowlisting: production node must reach the TSA
+   endpoint. Air-gapped deployments need a customer-internal TSA.
+
+**No operator action for v0.1.0 launch itself** — bundled defaults are
+intentional and the customer-facing notice is correct.
+
+---
+
+## 15. Documentation refinements after first customer
+
+Per the playbook, the first customer pilot inevitably surfaces gaps in:
+- Deployment guide assumptions (network, IAM, storage)
+- Operations runbook procedures (the ones that get exercised under stress)
+- Observability metric semantics (which alerts fire usefully, which
+  are noise)
+- Onboarding playbook step durations and stakeholder mapping
+
+**Operator action:** after each pilot, update the relevant doc with
+lessons learned. The first 2-3 customer engagements will produce the
+biggest improvements.
+
+---
+
+## 16. Outstanding deferred findings (not launch blockers)
+
+Aware-of items the operator should know about, **not blocking launch**:
+
+| Finding | Status | Disposition |
+|---|---|---|
+| **F-7** | DEFERRED per D43.4 | Producer-restart Merkle replay is O(N) per active segment; ~100ms worst case at 128 MiB segments + 1 KiB events. Disclosed to pilot customers per `onde/docs/customer-success/witness-pilot-playbook.md`. Customer-signal-driven mitigation (Merkle checkpointing). |
+| **F-15-PARTIAL** | RESOLVED under WASM-as-demo (09.07.5 reframe) | WASM verifier ships D49/D50 codec layer only; full RFC 3161 verification is in Java CLI + Python verifier. Marketing site (per prompt 18) routes evidence-grade verification to Java CLI. |
+| **F-19** | RESOLVED 2026-05-11 by widening `Pkcs11EventSigner.privateKey()` to public | See §1. Operator decision: accept or roll back. |
+
+---
+
+## 17. Master sequencing
+
+The recommended order to work through this document:
+
+1. **§1** — Pkcs11 visibility decision (small, blocks nothing else but
+   should land before pushes).
+2. **§2** — Push to remotes per `push-checklist.md` (gates everything
+   downstream).
+3. **§3** — Spec tag (after §2 + §6 RC1 dry-run).
+4. **§7, §8, §9** — License + cosign + GPG + S3 + GHCR + telemetry
+   infrastructure (parallelizable; can run in any order).
+5. **§5** — verify.onde.io deployment (independent; can run alongside
+   §7-§9).
+6. **§6** — Maven Central RC1 dry-run (after §2 push completes).
+7. **§10** — K8s integration test plan execution + CI wire-up.
+8. **§11** — Performance baselines on real hardware.
+9. **§12** — Marketing site deployment (Phase 1 minimal first).
+10. **§13** — Customer onboarding kickoff (legal review + insurance +
+    first warm outreach).
+11. **§6 again** — Maven Central 0.1.0 GA release (the irreversible
+    promotion).
+12. **§14** — Time-anchoring TSA per-customer config (per pilot, not
+    pre-launch).
+13. **§15-16** — Iteration on docs + finding tracking.
+
+---
+
+## Reference documents
+
+- `onde/docs/audit/0.1.0-readiness.md` — 09.07 alignment audit closure
+- `onde/docs/audit/push-checklist.md` — canonical push sequence
+- `onde/docs/pre-launch-checklist.md` — go/no-go checklist
+- `onde/docs/architectures/` — three reference architectures + comparison
+  + flowchart
+- `onde/docs/customer-success/` — Witness + Store pilot playbooks + shared
+  procedures + 8 templates
+- `onde/docs/performance.md` — performance reference (indicative numbers
+  pending operator-run benchmarks)
+- `onde-verify-python/findings.md` — full finding history with current
+  status
+
+---
+
+## What `claude-code` did NOT touch in this batch
+
+For transparency, these were explicitly out of scope per the user
+constraint "execute just the changes in code, write a doc about the
+remaining manual actions":
+
+- Any `git push origin main` or `git push --tags` invocation
+- Any `gh repo create` invocation
+- Any `mvn deploy` invocation (Maven Central staging or release)
+- Any actual cluster runs (kind, Rancher Desktop, real K8s)
+- Any actual TSA / FreeTSA / DigiCert network requests
+- Any actual GPG / cosign key generation
+- Any actual S3 bucket creation or AWS CLI invocation
+- Any actual Cloudflare Pages deploy or DNS change
+- Any actual customer pilot kickoff
+- Any actual JMH or component benchmark runs
+- Any actual Hacker News / LinkedIn / Lobste.rs / subreddit posting
+- Any actual Sonatype OSSRH login or staging UI interaction
+- Any actual demo video recording
+
+Every item in §§1-15 above corresponds to one or more of these
+deliberately-deferred actions.
