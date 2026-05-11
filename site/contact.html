@@ -42,17 +42,23 @@
   <h2>Pilot inquiry form</h2>
   <p>The four fields below pre-qualify the conversation. The first answer routes the discovery call to the right pitch (Witness, Store, or "let's discuss"). The use-case description lets us prepare a relevant agenda. We do not subscribe you to anything.</p>
 
-  <!-- Pilot inquiry form. Form action is a placeholder mailto: fallback;
-       the operator must wire a real backend (e.g., Cloudflare Pages
-       Functions, a Formspree-style endpoint, or a custom inbound mail
-       handler). EXECUTION_NOTES.md documents this. The mailto: fallback
-       lets the form work end-to-end during local testing without any
-       backend; the real backend should validate, log, and forward. -->
+  <!-- Pilot inquiry form. Submits to the /pilot-inquiry Cloudflare Pages
+       Function (site/functions/pilot-inquiry.js), which validates the
+       fields and forwards to pilots@aryamind.ma via SendGrid. Operator
+       binds SENDGRID_API_KEY in the Pages project environment (see
+       MANUAL_ACTIONS §12). Default form encoding (urlencoded) is parsed
+       via request.formData() in the function. -->
   <form class="pilot-inquiry"
-        action="mailto:pilots@onde.io"
+        action="/pilot-inquiry"
         method="POST"
-        enctype="text/plain"
         id="pilot-inquiry-form">
+
+    <!-- Honeypot — humans don't see this field; bots fill it and the
+         function returns a "thanks" page without forwarding. -->
+    <div class="field" aria-hidden="true" style="position:absolute; left:-9999px; height:0; overflow:hidden;">
+      <label for="contact-website">Website (leave blank)</label>
+      <input type="text" id="contact-website" name="website" autocomplete="off" tabindex="-1">
+    </div>
 
     <div class="field">
       <label for="contact-name">Your name</label>

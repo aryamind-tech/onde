@@ -561,22 +561,37 @@ testing + emergency offline issuance.
   (index, verify, about, contact), 4 Phase 2 pages (witness, store,
   docs, press), shared `style.css` + `script.js`, blog posts (Phase 1
   + Phase 2 launch announcements), demo video script.
-- Pilot inquiry form with placeholder `mailto:pilots@onde.io` action.
+- `/home/othman/projects/onde/site/functions/pilot-inquiry.js` —
+  Cloudflare Pages Function (Stage B §12 backend). Receives the pilot
+  inquiry form POST, validates the fields, forwards to SendGrid, and
+  returns a "thank you" HTML page. Honeypot field included for trivial
+  bot defense.
 
 **Operator actions:**
 1. **Domain acquisition.** Register `onde.io` if available; otherwise
    start on `aryamind.ma/onde` and migrate later.
-2. **Static-site host setup.** Cloudflare Pages or Netlify — point at
-   `/site/` directory. Same Cloudflare account as `verify.onde.io` is
-   fine.
+2. **Static-site host setup.** Cloudflare Pages — point at `site/`
+   directory. Same Cloudflare account as `verify.onde.io` is fine.
+   Pages Functions auto-discover `site/functions/*.js`; no extra
+   config needed.
 3. **Logo SVG creation.** Placeholders are in `site/assets/README.md`;
    actual logo SVG is creative work, not in scope for the codebase.
 4. **Founder photo for press kit and about page.**
-5. **Pilot inquiry backend.** Replace the `mailto:` form action with
-   either:
-   - Cloudflare Pages Functions handler that emails Othman
-   - Formspree or similar form-handling SaaS
-   - Custom inbound handler on `pilots@onde.io`
+5. **Pilot inquiry backend — operator binding step.** The Cloudflare
+   Pages Function is already wired; bind the secrets/vars on the
+   Pages project (Cloudflare dashboard → Pages → Settings →
+   Environment variables and secrets):
+   - `SENDGRID_API_KEY` *(secret)* — SendGrid API key scoped to
+     "Mail Send" only. Sign up at sendgrid.com; verify the
+     `aryamind.ma` sender domain via DNS records.
+   - `PILOT_INQUIRY_TO` *(plain)* — defaults to `pilots@aryamind.ma`
+     if unset.
+   - `PILOT_INQUIRY_FROM` *(plain)* — defaults to `forms@aryamind.ma`
+     if unset. Must be a verified sender on SendGrid.
+
+   Smoke-test after binding: submit the form on the deployed
+   `/contact.html`, confirm a "Pilot inquiry received" page renders
+   and that `pilots@aryamind.ma` receives the forwarded email.
 6. **Demo video recording** (2-3 min per script in
    `site/blog/demo-video-script.md`). Storyboard + recording
    checklist are ready.
