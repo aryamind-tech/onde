@@ -52,12 +52,17 @@ echo "from=$START_HLC to=$END_HLC"
 
 ```bash
 onde query \
-    --producer-id=payments \
-    --shard-id=0 \
+    --data-dir=/var/onde \
+    --producer=payments \
     --from=$START_HLC \
     --to=$END_HLC \
     --json > /tmp/audit-march-15.jsonl
 ```
+
+> `--data-dir` is required (the producer-local index root). `--shard-id`
+> is set per-node at daemon startup, not on the query CLI. To narrow a
+> query by event type or schema, use `--type` / `--schema`; see
+> `onde query --help` for the full option set.
 
 The output is one event per line in JSON envelope shape (event hash,
 parent hash, HLC, payload hex, signatures, additional signers if
