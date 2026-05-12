@@ -236,6 +236,10 @@ E2E pipeline scenarios (plan + harness at
 - [ ] **E2E-04** — restart and replay (1000 events across SIGKILL,
       10 `.owp` files, zero duplicates, zero gaps; F-7 deferral
       validated at pipeline level)
+- [ ] **E2E-07** — multi-node cluster coordination
+      (`ThreeNodeClusterIntegrationTest` 9 methods: primary
+      failover via etcd CAS, DEGRADED, WRITE_BLOCKED, chain
+      integrity, LAUNCH.06 Item 7 in-JVM throughput baseline)
 - [ ] **E2E-05** — multi-party signing (`MultiPartySigningE2ETest`:
       100 REQUIRED_ALL events × 3 signers, every signature verifies
       with chain integrity walked end-to-end)

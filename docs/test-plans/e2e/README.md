@@ -16,6 +16,7 @@ peak-throughput + sustained-load; these scenarios close the
 | 04 | [Restart and replay](./scenarios/04-restart-and-replay/) | Witness survives SIGKILL mid-stream + resumes Kafka consumption + zero duplicates + zero gaps across 1000 events |
 | 05 | [Multi-party signing](./scenarios/05-multi-party-signing/) | `MultiPartyProducerInvoker` at scale — 100 events × 3 signers (REQUIRED_ALL), real ECDSA P-256, real chain head store, every event verified via `MultiPartySignatureVerifier` with chain integrity walked end-to-end |
 | 06 | [Long-archive forensic replay](./scenarios/06-long-archive-replay/) | 200-event Witness `.owp` re-verified three ways — immediate / clock-drift (+6 months via `ONDE_VERIFY_NOW_OVERRIDE`) / cold-storage path — all three produce identical `Result: VERIFIED` + identical chain length, demonstrating verifier time + location independence |
+| 07 | [Multi-node cluster coordination](./scenarios/07-multi-node-cluster/) | Invokes the canonical `ThreeNodeClusterIntegrationTest` in `onde-store` — primary failover via etcd CAS, DEGRADED, WRITE_BLOCKED, chain integrity across failover, plus the LAUNCH.06 Item 7 in-JVM throughput baseline (`cluster-coordination-baseline.json`) |
 
 ## Run
 
@@ -29,6 +30,7 @@ cd /home/othman/projects/onde/docs/test-plans/e2e
 ./scenarios/04-restart-and-replay/run.sh
 ./scenarios/05-multi-party-signing/run.sh
 ./scenarios/06-long-archive-replay/run.sh
+./scenarios/07-multi-node-cluster/run.sh
 ```
 
 Each run takes ~30–60 seconds (scenario 04 is longer due to the
@@ -89,7 +91,8 @@ e2e/
 │   ├── 03-aggregation-runtime/
 │   ├── 04-restart-and-replay/
 │   ├── 05-multi-party-signing/
-│   └── 06-long-archive-replay/
+│   ├── 06-long-archive-replay/
+│   └── 07-multi-node-cluster/
 └── results/
     └── e2e-run-*.md                   # aggregate run summaries
 ```

@@ -747,6 +747,11 @@ pharma supply-chain).
 - `scenarios/04-restart-and-replay/` — SIGKILL Witness mid-stream,
   resume, 1000 events with zero duplicates / zero gaps (F-7 deferral
   validated at pipeline level)
+- `scenarios/07-multi-node-cluster/` — wraps `ThreeNodeClusterIntegrationTest`
+  in `onde-store` for Stage-C cadence: primary failover via etcd CAS,
+  DEGRADED, WRITE_BLOCKED, chain integrity across failover, plus the
+  LAUNCH.06 Item 7 in-JVM coordination throughput baseline written to
+  `cluster-coordination-baseline.json`
 - `scenarios/05-multi-party-signing/` — `MultiPartyProducerInvoker`
   at scale: 100 REQUIRED_ALL events × 3 ECDSA P-256 signers, full
   per-event signature validation + chain integrity walk (new
