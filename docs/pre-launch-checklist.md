@@ -287,6 +287,25 @@ Customer-facing demo surface:
 - [ ] All RC1 artefacts have source jar + javadoc jar
 - [ ] Sonatype credentials scoped to release-only (no admin) and
       stored in a password manager, not the repo
+- [ ] **LAUNCH.07 Gap 13.1**: Each Apache 2.0 module jar contains
+      `META-INF/LICENSE` + `META-INF/NOTICE`. Verify with
+      `unzip -l target/*.jar | grep -iE "META-INF/(LICENSE|NOTICE)"`.
+      Regression-blocked by `MetaInfLicenseTest` per repo; CI signal
+      confirms.
+- [ ] **LAUNCH.07 Gap 5.1**: `onde/docs/release/gpg-rotation.md` is
+      present and the operator has reviewed §5 rotation cadence
+      reminders (calendar entries set at 365 / 335 / 395 days from
+      key issuance).
+- [ ] **LAUNCH.07 Pattern 3 (pre-release doc-vs-code audit)**: Run
+      `onde/docs/release/pre-release-checklist.md` §1 grep checks
+      against the release-candidate binary. Each step's grep must
+      produce zero unresolved drifts. Particular attention to:
+      - `--<flag>` references against `<binary> --help` output
+      - `:9090` / `/healthz` / `/metrics` claims against actual
+        HTTP listeners
+      - helm `.Values.X.Y` references against template consumers
+      - prometheus-rules `onde_<metric>_<name>` against the
+        implemented list in metrics.md
 
 ### 6.2 Maven Central GA (post-RC1)
 

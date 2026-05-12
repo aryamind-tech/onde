@@ -939,6 +939,31 @@ Aware-of items the operator should know about, **not blocking launch**:
 | **F-7** | DEFERRED per D43.4 | Producer-restart Merkle replay is O(N) per active segment; ~100ms worst case at 128 MiB segments + 1 KiB events. Disclosed to pilot customers per `onde/docs/customer-success/witness-pilot-playbook.md`. Customer-signal-driven mitigation (Merkle checkpointing). |
 | **F-15-PARTIAL** | RESOLVED under WASM-as-demo (09.07.5 reframe) | WASM verifier ships D49/D50 codec layer only; full RFC 3161 verification is in Java CLI + Python verifier. Marketing site (per prompt 18) routes evidence-grade verification to Java CLI. |
 | **F-19** | RESOLVED 2026-05-11 by widening `Pkcs11EventSigner.privateKey()` to public | See §1. Operator decision: accept or roll back. |
+| **F-MA-* (LAUNCH.07 meta-audit)** | 10 RESOLVED + 2 PROCESS commitments + 10 explicit deferrals | See `onde/docs/audit/meta-audit/CATALOG.md` (catalog) and `onde-verify-python/findings.md` LAUNCH.07 section (per-item F-MA-N status). Critical+High closed: META-INF/LICENSE bundling, Store helm StatefulSet+PVC, Witness :9090 retraction, MigrationOrchestrator mTLS, compliance/GDPR/data-residency pack. Defense-in-depth: Witness operations.md, GPG rotation runbook, JVM metrics binders, prometheus-rules cleanup. |
+
+### LAUNCH.07 Pattern 1 — Witness operational-maturity asymmetry (v0.1.x framing)
+
+Meta-audit surfaced asymmetry across 4 dimensions where Witness
+operational tooling lags Store by roughly one LAUNCH cycle. This is a
+**deliberate v0.1.0 scope choice**, not a regression — Store gets
+production-grade operational artifacts (helm StatefulSet, observability
+dir, alerts.yaml, comprehensive operations.md) because Store-side
+anchoring is the primary v0.1.0 wedge; Witness operational tooling
+rounds out in v0.1.x as Witness-targeted customers (forensic accounting
+deep archives, supply-chain audit trails) generate signal.
+
+LAUNCH.07.closeout shipped Witness `operations.md` as the first
+operational-parity item. Remaining Witness asymmetries deferred to
+v0.1.x:
+
+- Witness helm chart + production deployment artifacts (catalog 7.4)
+- Witness `observability/` directory (catalog 4.4 / 11.4)
+- Witness HTTP `/metrics` + `/healthz` endpoints (catalog 6.1
+  Option A; closeout shipped Option B retraction)
+
+Customer-disclosure impact: pilots deploy Store with K8s automation;
+Witness deploys via documented manual procedures with stderr-based
+monitoring. This is honest disclosure, not a regression.
 
 ---
 

@@ -184,3 +184,39 @@ work (Sonatype Central Portal + Cloudflare R2 + Cloudflare Pages +
 SendGrid + GHCR bot); once those secrets are bound, the RC1 dry-run
 runs end-to-end and the validation phases (K8s + perf) can execute
 in parallel with Stage D customer outreach.
+
+---
+
+## LAUNCH.06 closeout addendum (2026-05-12)
+
+- 5 items shipped (replication mTLS, primary-recovery + total-
+  cluster-loss runbook, scenario 07, in-JVM 3-node baseline, DR docs
+  pack); 2 reframed/deferred (cluster-wide trust automation, full
+  docker bench harness). See `multi-node-readiness/SUMMARY.md` for
+  the full morning-review artifact and `findings.md` LAUNCH.06
+  section for the deferral framing.
+
+## LAUNCH.07 meta-audit closeout addendum (2026-05-12)
+
+Systematic recon across 16 production-readiness dimensions produced
+`audit/meta-audit/CATALOG.md` with 56 surfaced gaps; closeout shipped
+the operator-recommended subset (~19h budget):
+
+| Phase | Items | Commits |
+|---|---|---|
+| **P1 (Critical)** | META-INF/LICENSE in 3 Apache 2.0 jars; Store helm StatefulSet+PVC; Witness :9090 retraction | `onde-protocol@4a12086` / `onde-sdk-java@0c64d93` / `onde-verify@b0289b7` / `onde-store@7dfded2` / `onde-witness@61bbe98` / `onde@1a20b27` |
+| **P2 (High + leverage)** | MigrationOrchestrator mTLS; compliance-posture + GDPR + data-residency pack; prometheus-rules rewrite; `--producer-id` typo fix | `onde-store@872f50c` / `onde@16d604f` / `onde-store@c246a11` / `onde-store@e7c84b3` / `onde@bbbeac0` |
+| **P3 (Defense)** | Witness operations.md; GPG rotation runbook; JVM metrics binders | `onde-witness@eccb4ce` / `onde@253eb68` / `onde-store@b4cf809` |
+| **P4 + P5 (Process + Cascade)** | Pre-release doc-vs-code audit checklist; Witness asymmetry framing; findings.md F-MA-* + MANUAL_ACTIONS + pre-launch-checklist + this file + LAUNCH.07-CLOSEOUT-SUMMARY.md | (this commit) |
+
+10 F-MA-* fixes resolved; 2 cross-cutting process commitments
+documented (F-MA-PROCESS-1 + F-MA-PROCESS-2); 10 explicit deferrals
+to v0.1.x with severity × effort × trigger framing.
+
+Cross-impl harness stays 28/28 three-way agreement. No wire-format
+changes. Spec stays v3.0. All commits local; nothing pushed.
+
+Next operator move: read `multi-node-readiness/SUMMARY.md` (LAUNCH.06)
+and `meta-audit/LAUNCH.07-CLOSEOUT-SUMMARY.md` (LAUNCH.07). The
+catalog's "What's NOT in this catalog" section + the LAUNCH.07
+section in `findings.md` ledger the remaining surface honestly.
