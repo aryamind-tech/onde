@@ -12,8 +12,10 @@ peak-throughput + sustained-load; these scenarios close the
 |---|---|---|
 | 01 | [Single-producer happy path](./scenarios/01-single-producer-happy-path/) | Kafka → Witness → `.owp` → verify CLI → VERIFIED, at 1000 events |
 | 02 | [Multi-anchor Store-side](./scenarios/02-multi-anchor-store-side/) | `OndeNodeServer` + `MockTsaServer` + real wall-clock scheduler at 3s cadence emit `external.time.anchor` lifecycle leaves on the producer chain; anchor decode + chain integrity validated end-to-end |
-| 03 | [Aggregation runtime](./scenarios/03-aggregation-runtime/) | `AggregationProducerProcessor` F-18 closure path (`aggregation.partial` lifecycle events, replay byte-determinism) |
+| 03 | [Aggregation runtime](./scenarios/03-aggregation-runtime/) | `AggregationProducerProcessor` F-18 closure path (`aggregation.partial` lifecycle events, replay byte-determinism); plus pipeline-shape harness over 100 windows × 2 inputs |
 | 04 | [Restart and replay](./scenarios/04-restart-and-replay/) | Witness survives SIGKILL mid-stream + resumes Kafka consumption + zero duplicates + zero gaps across 1000 events |
+| 05 | [Multi-party signing](./scenarios/05-multi-party-signing/) | `MultiPartyProducerInvoker` at scale — 100 events × 3 signers (REQUIRED_ALL), real ECDSA P-256, real chain head store, every event verified via `MultiPartySignatureVerifier` with chain integrity walked end-to-end |
+| 06 | [Long-archive forensic replay](./scenarios/06-long-archive-replay/) | 200-event Witness `.owp` re-verified three ways — immediate / clock-drift (+6 months via `ONDE_VERIFY_NOW_OVERRIDE`) / cold-storage path — all three produce identical `Result: VERIFIED` + identical chain length, demonstrating verifier time + location independence |
 
 ## Run
 
@@ -25,6 +27,8 @@ cd /home/othman/projects/onde/docs/test-plans/e2e
 ./scenarios/02-multi-anchor-store-side/run.sh
 ./scenarios/03-aggregation-runtime/run.sh
 ./scenarios/04-restart-and-replay/run.sh
+./scenarios/05-multi-party-signing/run.sh
+./scenarios/06-long-archive-replay/run.sh
 ```
 
 Each run takes ~30–60 seconds (scenario 04 is longer due to the
@@ -83,7 +87,9 @@ e2e/
 │   │   └── results/                   # per-run logs + summary (gitignored)
 │   ├── 02-multi-anchor-store-side/
 │   ├── 03-aggregation-runtime/
-│   └── 04-restart-and-replay/
+│   ├── 04-restart-and-replay/
+│   ├── 05-multi-party-signing/
+│   └── 06-long-archive-replay/
 └── results/
     └── e2e-run-*.md                   # aggregate run summaries
 ```

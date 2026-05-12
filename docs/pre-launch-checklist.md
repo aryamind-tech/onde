@@ -236,6 +236,12 @@ E2E pipeline scenarios (plan + harness at
 - [ ] **E2E-04** — restart and replay (1000 events across SIGKILL,
       10 `.owp` files, zero duplicates, zero gaps; F-7 deferral
       validated at pipeline level)
+- [ ] **E2E-05** — multi-party signing (`MultiPartySigningE2ETest`:
+      100 REQUIRED_ALL events × 3 signers, every signature verifies
+      with chain integrity walked end-to-end)
+- [ ] **E2E-06** — long-archive forensic replay (immediate +
+      clock-drift +6mo + cold-storage; identical `Result: VERIFIED`
+      across the three replay conditions)
 - [ ] Aggregate summary at `docs/test-plans/e2e/results/e2e-run-*.md`
       committed for the pre-GA run.
 
@@ -693,7 +699,7 @@ each entry below cross-references the section there.
 | Component + E2E benchmarks run + real numbers in `docs/performance.md` | §11 |
 | Soak scenario 01 (24h baseline) + baseline-24h.yml committed | §11.5 |
 | Soak scenario 02 (restart recovery at 128 MiB upper bound) — F-7 deferral validation | §11.5 |
-| E2E scenarios 01-04 all green; aggregate summary committed | §11.6 |
+| E2E scenarios 01-06 all green; aggregate summary committed | §11.6 |
 | Sonatype Central Portal RC1 staging dry-run + DROP for 3 publishers | §6 step 4 |
 | First Cloudflare Pages deploy of `site/` and `onde-verify-wasm/web/` lands green | §5 + §12 |
 

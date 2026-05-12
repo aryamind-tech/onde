@@ -720,7 +720,9 @@ cross-impl harness proves verifier correctness on pre-generated
 fixtures, the K8s plan proves container deployment, and §11.5 soak
 proves sustained-load behaviour. None of those rigorously exercises
 the **full pipeline as a system** against realistic shapes. E2E
-scenarios close that gap.
+scenarios close that gap. Six scenarios cover the four target buyer
+profiles (forensic accounting, regulated finance, legal-tech,
+pharma supply-chain).
 
 **Code shipped:** `onde/docs/test-plans/e2e/`:
 
@@ -745,20 +747,32 @@ scenarios close that gap.
 - `scenarios/04-restart-and-replay/` — SIGKILL Witness mid-stream,
   resume, 1000 events with zero duplicates / zero gaps (F-7 deferral
   validated at pipeline level)
+- `scenarios/05-multi-party-signing/` — `MultiPartyProducerInvoker`
+  at scale: 100 REQUIRED_ALL events × 3 ECDSA P-256 signers, full
+  per-event signature validation + chain integrity walk (new
+  `MultiPartySigningE2ETest` in `onde-sdk-java-pro`)
+- `scenarios/06-long-archive-replay/` — 200-event Witness `.owp`
+  re-verified three ways (immediate / clock-drift +6mo via
+  `ONDE_VERIFY_NOW_OVERRIDE` / cold-storage path); all three produce
+  identical `Result: VERIFIED` proving verifier time + location
+  independence for v0.1.0 archives
 - `results/e2e-run-*.md` — aggregate run summaries
 
-**Latest run (2026-05-11):** all 4 scenarios PASS as full pipeline
-exercises.
+**Latest run (2026-05-12):** all 6 scenarios PASS as full pipeline
+exercises. No scope reductions remain.
 
 - F-E2E-0 (harness regex bug): RESOLVED inline.
-- F-E2E-1 (original scenario 02 wrong-shaped): RESOLVED — scenario
-  rewritten as `02-multi-anchor-store-side` against the existing
-  Store-side anchor scheduler (D50.7–D50.12); new
-  `AnchorRuntimeE2ETest` integration test ships in `onde-store`.
+- F-E2E-1 (original scenario 02 wrong-shaped): RESOLVED — rewritten
+  as `02-multi-anchor-store-side` against the existing Store-side
+  anchor scheduler (D50.7–D50.12).
 - F-E2E-2 (aggregation runtime exercised only at unit level):
   RESOLVED — real aggregator runtime harness
-  `AggregationRuntimeE2ETest` shipped; only the Kafka-roundtrip
-  packaging container deferred to v0.1.x.
+  `AggregationRuntimeE2ETest`; only the Kafka-roundtrip packaging
+  container deferred to v0.1.x.
+- LAUNCH.05.03 added scenarios 05 + 06 + the `ONDE_VERIFY_NOW_OVERRIDE`
+  env var seam on `OndeVerifyCli` (test hook for the EvidenceSummary
+  metadata; verdict path was already time-independent — the env var
+  exists to prove time-independence in pipeline shape).
 
 See `docs/test-plans/e2e/results/`.
 

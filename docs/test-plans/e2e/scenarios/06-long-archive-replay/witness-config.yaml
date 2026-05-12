@@ -1,0 +1,24 @@
+# Scenario 06 — long-archive forensic replay.
+# 200 events, single .owp file. Archive is then re-verified
+# under three conditions to demonstrate v0.1.0 verifier time-
+# independence.
+identity:
+  instance_id: e2e-06-witness
+  signing_key_path: /etc/onde-witness/witness.key
+
+log: e2e-06
+
+input:
+  type: kafka
+  bootstrap_servers: ["kafka:9092"]
+  topics: ["e2e-06-events"]
+  consumer_group: e2e-06-witness
+  starting_offset: earliest
+
+output:
+  type: filesystem
+  path: /var/lib/onde-witness/output
+
+rotation:
+  max_event_count: 200
+  max_size_mb: 0
