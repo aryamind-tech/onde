@@ -302,6 +302,41 @@ For full transparency before signature:
   (with Spring Boot starter for typical Spring deployments).
   Non-Java producers integrate via thin Java adapters during the
   pilot; native Python / Go SDKs are post-MVP.
+- **Cluster-wide trust convergence is operator-driven, not
+  automatic.** v0.1.0 ships per-node TOFC + manual trust list
+  reconciliation; cluster-wide automatic propagation of trust
+  changes via replication is post-MVP (LAUNCH.06 Item 2 deferral;
+  see `SPEC_DECISIONS.md` D46.4 status note). Operationally this
+  means cert rotation and node-admit events require operator
+  action on each node, not a single primary-side command.
+
+## Disaster recovery — what v0.1.0 supports
+
+The pilot ships these recovery paths documented end-to-end:
+
+- **Per-node backup + restore** to/from external object storage
+  (S3, Cloudflare R2, MinIO, or any S3-compatible endpoint). See
+  [`onde-store/docs/operations.md` §1 + §2](../../../onde-store/docs/operations.md)
+  for the per-node tar-based procedure with K8s, docker, and
+  systemd variants. Daily rotation across the cluster (each node
+  offline ~5 min/day) is the default cadence.
+- **Total cluster recovery from cold backup** (all 3 nodes lost,
+  fresh etcd, restore from external storage). See operations
+  runbook §14.5 for the full walkthrough. v0.1.0 RPO bounded by
+  backup cadence (≤24h); RTO ~30-45 minutes.
+- **Point-in-time forensic replay** via HLC-range queries against
+  the chain. See [`forensic-replay.md`](shared/forensic-replay.md)
+  for the customer-facing workflow. Cross-impl verifiable (Java
+  + Python + WASM produce byte-identical verdicts).
+
+Explicit out-of-scope for v0.1.0:
+
+- **Region failure recovery** — single-region only per
+  [`deployment.md`](../../../onde-store/docs/deployment.md) lines
+  19-20. v0.2.0 customer-driven for customers with regulatory
+  data-residency requirements spanning multiple regions.
+- **RPO=0 (zero data loss on disaster).** Multi-region synchronous
+  replication is the path; v0.2.0+ scope.
 
 ## Verifier set — context for your audit team
 

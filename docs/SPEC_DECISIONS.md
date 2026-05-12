@@ -2516,6 +2516,28 @@ infrastructure, no out-of-band fingerprint distribution. The
 chain-read API already exists; the cluster-join command is a thin CLI
 wrapper around it.
 
+**Status (2026-05-12, LAUNCH.06 closeout Item 2 reframe):**
+**STILL DEFERRED to v0.1.x.** LAUNCH.06 Item 2 attempted to pull
+cluster-wide trust convergence forward to v0.1.0 by wiring a dispatch
+in `BackupNodeServiceImpl.replicate()` that would extract trust
+lifecycle events (NODE_TRUST_ESTABLISHED / NODE_CERT_ROTATED /
+NODE_TRUST_REVOKED) and apply them to followers' local
+`NodeTrustLog`. Recon during implementation confirmed the dispatch
+would be a no-op: trust events live exclusively on the per-node
+`node-trust/log.dat` chain (D46.3 explicit framing) and never enter
+the producer-chain replication path. Making them flow cluster-wide
+requires either (a) a new `replicateTrust` gRPC stream that mirrors
+`replicate` for the trust log (~8-12h, new feature work), or (b)
+restructuring trust events to also write to the producer chain
+(~6-10h, breaks the D46.3 "trust log is its own chain" framing).
+Both exceed the LAUNCH.06 3-hour Item budget. v0.1.0 ships per-node
+TOFC + operator-driven trust changes as designed; the cluster-join
+CLI + chain-pull semantics in D46.4 above remain the v0.1.x closure
+path. Customer-facing impact: trust changes propagate via operator
+re-running setup on each node, not automatically. Captured as a
+finding in `onde-verify-python/findings.md` (LAUNCH.06 deferrals
+section).
+
 #### D46.5 — Cert rotation (cites v2.3 §T28 §19.1)
 
 **Decision.** Operator runs `onde rotate-node-key` on a node:
