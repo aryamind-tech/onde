@@ -550,11 +550,16 @@ schema. The above is a starting shape, not an exhaustive reference.
 - **Customer's network blocks DNS resolution of FreeTSA / DigiCert.**
   Doesn't matter for Witness — anchoring is not on the Witness
   path in v0.1.0. Confirm and move on.
-- **Customer's monitoring stack expects metrics in a non-Prometheus
-  format.** Witness exposes Prometheus on `:9090`; if customer needs
-  a different format, point at standard scrape-and-translate
-  (Telegraf, OpenTelemetry collector). Out of scope to build
-  customer-specific exporters.
+- **Customer's monitoring stack expects HTTP-based metrics or
+  health endpoints.** Witness v0.1.0 binds no HTTP listener:
+  operational signal is via SLF4J logs on stderr/stdout (JSON-on-
+  stdout in the bundled image), which customers ingest through the
+  same log-aggregation pipeline they use for every other service
+  (Fluent Bit, Vector, Promtail, Datadog Agent, etc.). HTTP `/metrics`
+  + `/healthz` ship in v0.1.x driven by first customer monitoring-
+  integration signal. See `docs/audit/meta-audit/D06-onboarding-playbook.md`
+  Gap 6.1 for the deferral framing; reference `findings.md` LAUNCH.07
+  section F-MA-3 for the customer-disclosure language.
 
 ---
 
