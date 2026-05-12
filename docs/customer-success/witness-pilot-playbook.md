@@ -223,6 +223,26 @@ the work remains the same.
   `docs/VERSIONING.md` for the breaking-change protocol that
   applies to your deployment).
 
+## Compliance + regulatory posture
+
+For prospects with a compliance lead / DPO involved in the buying
+decision:
+
+- **Pre-attestation status.** Aryamind is pre-revenue; no SOC 2 /
+  ISO 27001 / FedRAMP attestations at v0.1.0. The full posture
+  document is at
+  [`shared/compliance-posture.md`](shared/compliance-posture.md).
+- **GDPR Article 17.** Onde's chain is append-only;
+  [`shared/gdpr-considerations.md`](shared/gdpr-considerations.md)
+  documents the customer-side patterns (reference-only on-chain,
+  crypto-shredding) that make Onde GDPR-deployable. Particularly
+  relevant for Witness `.owp` archives — pre-empt the discussion
+  with the customer's DPO during Discovery.
+- **Data residency.** v0.1.0 Witness writes `.owp` files to the
+  customer's chosen S3 bucket or filesystem within the customer-
+  chosen region. Aryamind does not host customer `.owp` archives.
+  See [`shared/data-residency.md`](shared/data-residency.md).
+
 ## Documented v0.1.0 trade-offs
 
 For full transparency before signature:

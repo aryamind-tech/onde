@@ -282,6 +282,26 @@ Aryamind-side work remains at ~15-25 person-days.
 - Not a production go-live engagement (the pilot ends at
   acceptance; ongoing production operation is separate).
 
+## Compliance + regulatory posture
+
+For prospects with a compliance lead / DPO involved in the buying
+decision:
+
+- **Pre-attestation status.** Aryamind is pre-revenue; no SOC 2 /
+  ISO 27001 / FedRAMP attestations at v0.1.0. The full posture
+  document is at
+  [`shared/compliance-posture.md`](shared/compliance-posture.md);
+  share with prospect's compliance team at Discovery if relevant.
+- **GDPR Article 17 (right to erasure)** is architecturally
+  significant — Onde's chain is append-only. The
+  [`shared/gdpr-considerations.md`](shared/gdpr-considerations.md)
+  document covers the customer-side patterns (reference-only
+  on-chain, crypto-shredding) that make Onde GDPR-deployable. Pre-
+  empt this conversation by sharing with EU prospect's DPO.
+- **Data residency.** v0.1.0 ships single-region; customer chooses
+  the region. Aryamind does not host customer event data. See
+  [`shared/data-residency.md`](shared/data-residency.md).
+
 ## Documented v0.1.0 trade-offs
 
 For full transparency before signature:
