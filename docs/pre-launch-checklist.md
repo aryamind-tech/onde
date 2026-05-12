@@ -228,8 +228,9 @@ E2E pipeline scenarios (plan + harness at
 
 - [ ] **E2E-01** — single-producer happy path (1000 events, 1 `.owp`,
       verify CLI VERIFIED)
-- [ ] **E2E-02** — multi-day HLC range (1500 events, 3-day spread,
-      verify CLI VERIFIED)
+- [ ] **E2E-02** — Store-side multi-anchor (`AnchorRuntimeE2ETest`:
+      3s wall-clock cadence, MockTsaServer, ≥3 anchors emitted +
+      decoded + chain-integrity validated)
 - [ ] **E2E-03** — aggregation runtime (4 `AggregationPartialEmissionTest`
       methods pass; F-18 closure validated)
 - [ ] **E2E-04** — restart and replay (1000 events across SIGKILL,

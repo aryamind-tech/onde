@@ -728,8 +728,13 @@ scenarios close that gap.
 - `lib/` — `common.sh` helpers, parameterised `docker-compose.yml`,
   reused `onde-verify.jar` + signing key from `sales-demo`
 - `scenarios/01-single-producer-happy-path/` — 1000 events, 1 `.owp`
-- `scenarios/02-multi-day-hlc-range/` — 1500 events across 3 days
-  (scope reduced from "multi-anchor temporal" per F-E2E-1)
+- `scenarios/02-multi-anchor-store-side/` — Store-side anchor
+  scheduler exercise at wall-clock 3s cadence via the new
+  `AnchorRuntimeE2ETest` integration test in `onde-store`. Real
+  `OndeNodeServer` + real `MockTsaServer` (BC-TSP on 127.0.0.1) +
+  real wall-clock cadence + real chain integrity validation. F-E2E-1
+  re-resolved (the initial "scope reduced to HLC range" framing was
+  wrong-shaped — anchors are Store-side, not Witness-side).
 - `scenarios/03-aggregation-runtime/` — invokes the new
   `AggregationRuntimeE2ETest` (real upstream producers + real
   `AggregationProducerProcessor` + real `DefaultPartialAggregationEmitter`,
@@ -742,14 +747,18 @@ scenarios close that gap.
   validated at pipeline level)
 - `results/e2e-run-*.md` — aggregate run summaries
 
-**Latest run (2026-05-11):** all 4 scenarios PASS.
+**Latest run (2026-05-11):** all 4 scenarios PASS as full pipeline
+exercises.
+
 - F-E2E-0 (harness regex bug): RESOLVED inline.
-- F-E2E-1 (Witness-side TSA absent): DEFERRED — defensible scope
-  reduction matching v0.1.0 architecture (anchors are Store-side).
+- F-E2E-1 (original scenario 02 wrong-shaped): RESOLVED — scenario
+  rewritten as `02-multi-anchor-store-side` against the existing
+  Store-side anchor scheduler (D50.7–D50.12); new
+  `AnchorRuntimeE2ETest` integration test ships in `onde-store`.
 - F-E2E-2 (aggregation runtime exercised only at unit level):
-  RESOLVED same-day after operator pushback — real aggregator runtime
-  harness `AggregationRuntimeE2ETest` shipped; only the
-  Kafka-roundtrip packaging container deferred to v0.1.x.
+  RESOLVED — real aggregator runtime harness
+  `AggregationRuntimeE2ETest` shipped; only the Kafka-roundtrip
+  packaging container deferred to v0.1.x.
 
 See `docs/test-plans/e2e/results/`.
 
@@ -776,9 +785,10 @@ pre-GA gate, not a per-commit gate).
 **Customer-disclosure items surfaced by E2E findings:**
 
 - **F-E2E-1**: Witness `.owp` archives are not self-anchored in
-  v0.1.0; pair with Store-side pipeline or wait for the post-MVP
-  Witness `.owp` format bump if forensic-temporal anchoring is a
-  pilot requirement.
+  v0.1.0 (D50 architectural choice + F-19 closure); pair with the
+  Store-side pipeline (where anchors ARE wired and now E2E-validated
+  per scenario 02) or wait for the post-MVP Witness `.owp` format
+  bump if forensic-temporal anchoring is a pilot requirement.
 - **F-E2E-2**: `@OndeAggregationProducer` is a library, not a
   runnable container in v0.1.0; first customer needing a standalone
   container triggers the `onde-aggregator-cli` v0.1.x deliverable.

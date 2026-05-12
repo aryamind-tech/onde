@@ -11,7 +11,7 @@ peak-throughput + sustained-load; these scenarios close the
 | # | Name | What it proves |
 |---|---|---|
 | 01 | [Single-producer happy path](./scenarios/01-single-producer-happy-path/) | Kafka → Witness → `.owp` → verify CLI → VERIFIED, at 1000 events |
-| 02 | [Multi-day HLC range](./scenarios/02-multi-day-hlc-range/) | 1500-event chain across a 3-day wall-clock spread, single archive, verifier integrity holds |
+| 02 | [Multi-anchor Store-side](./scenarios/02-multi-anchor-store-side/) | `OndeNodeServer` + `MockTsaServer` + real wall-clock scheduler at 3s cadence emit `external.time.anchor` lifecycle leaves on the producer chain; anchor decode + chain integrity validated end-to-end |
 | 03 | [Aggregation runtime](./scenarios/03-aggregation-runtime/) | `AggregationProducerProcessor` F-18 closure path (`aggregation.partial` lifecycle events, replay byte-determinism) |
 | 04 | [Restart and replay](./scenarios/04-restart-and-replay/) | Witness survives SIGKILL mid-stream + resumes Kafka consumption + zero duplicates + zero gaps across 1000 events |
 
@@ -22,7 +22,7 @@ Each scenario is self-contained:
 ```bash
 cd /home/othman/projects/onde/docs/test-plans/e2e
 ./scenarios/01-single-producer-happy-path/run.sh
-./scenarios/02-multi-day-hlc-range/run.sh
+./scenarios/02-multi-anchor-store-side/run.sh
 ./scenarios/03-aggregation-runtime/run.sh
 ./scenarios/04-restart-and-replay/run.sh
 ```
@@ -81,7 +81,7 @@ e2e/
 │   │   ├── witness-config.yaml
 │   │   ├── output/                    # .owp files appear here (gitignored)
 │   │   └── results/                   # per-run logs + summary (gitignored)
-│   ├── 02-multi-day-hlc-range/
+│   ├── 02-multi-anchor-store-side/
 │   ├── 03-aggregation-runtime/
 │   └── 04-restart-and-replay/
 └── results/
