@@ -3,3 +3,7 @@
 scenarios/*/output/
 scenarios/*/results/
 !scenarios/*/results/.gitkeep
+
+# Root .gitignore excludes *.jar; the verify CLI jar in lib/ is a
+# committed test-harness artifact and needs to slip through that filter.
+!lib/onde-verify.jar
