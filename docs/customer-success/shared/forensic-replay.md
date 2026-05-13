@@ -78,12 +78,14 @@ each verifier against it:
 java -jar onde-verify.jar /tmp/audit-march-15.owp
 # Expect: Result: VERIFIED
 
-# Python verifier (cross-impl agreement)
-python3 -m onde_verify_python verify /tmp/audit-march-15.owp
-# Expect: PASS
-
 # WASM verifier (drop into browser at verify.aryamind.ma)
 # Expect: green badge with same event count
+
+# Python verifier (cross-impl agreement — library API at v0.1.0;
+# a python -m onde_verify CLI wrapper ships in v0.1.x. For now,
+# the Python reference is exercised via the cross-impl harness
+# in onde-verify-python/tools/run_cross_impl.py, which is what
+# enforces three-way byte-identical PASS verdicts in CI.)
 ```
 
 Three independent implementations producing byte-identical PASS
@@ -91,7 +93,7 @@ verdicts is the evidence-grade proof customers can hand to auditors:
 the chain hasn't been altered and the records are reproducible from
 the cryptographic primitives, independent of vendor infrastructure.
 
-### 4. (Optional) Generate evidence summary for the audit pack
+### 4. Generate evidence summary for the audit pack (recommended customer deliverable)
 
 ```bash
 java -jar onde-verify.jar /tmp/audit-march-15.owp \
@@ -100,7 +102,9 @@ java -jar onde-verify.jar /tmp/audit-march-15.owp \
 
 The PDF includes verifier identity, build version, verification
 timestamp, chain length, signature counts, and the cryptographic
-checks pass/fail breakdown — operator-ready for inclusion in an
+checks pass/fail breakdown — this is the primary customer-facing
+artefact handed to the auditor. The plain-text verifier output in
+step 3 is for developer/CI workflows; the PDF is what goes into the
 audit deliverable.
 
 ## Capabilities and scope
