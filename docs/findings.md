@@ -556,3 +556,171 @@ findings.md). No changes to `onde-store`, `onde-cli`, `onde-verify`,
 
 **Disposition.** CLEAN under fix-when-surfaced policy: 1 finding
 surfaced, 1 closed; no deferred follow-ups.
+
+## F-STORE-QUERY — Store readability surface for client queries (2026-05-13)
+
+Recon source: `/tmp/store-query-recon.md` (2026-05-13). Read-only
+investigation of the gRPC, RocksDB, event metadata, baseline
+performance, SDK tag mechanism, and replication surfaces relevant to
+the hypothesis "can Store serve as a queryable read layer for client
+workflows beyond chain walking?". Three structural findings recorded
+below. Each has an explicit deferral disposition and a customer-signal
+trigger; none are bugs against v0.1.0 — they characterise the boundary
+of what Store can serve today vs. what would require additional work.
+
+### F-STORE-QUERY-1 — gRPC layer over existing QueryBuilder (bounded)
+
+**State.** `RocksDbIndex` (D45) + `QueryBuilder` are implemented,
+tested, and exercised synchronously with every `Append` (included in
+the 463 eps / p99 5.85 ms in-JVM 3-node REGIONAL baseline at
+`cluster-coordination-baseline.json`). Three queryable dimensions are
+already covered by dedicated column families: `event_type + HLC`
+(`cf_type_time`, prefix scan), `producer_seq` range (`cf_seq`), and
+`schema_hash + HLC` (`cf_schema`). All three are reachable only
+in-JVM; no gRPC route enveloppes them. `OndeNodeService` exposes one
+client-facing read RPC today, `Pull`, which walks a producer chain
+from a hash bounded by `max_events` + `max_bytes`.
+
+**Disposition.** Defer to v0.1.x. Customer-signal-driven.
+
+**Trigger.** First pilot requests programmatic query of an Onde
+archive beyond chain walking via `Pull`. Likely shape: dashboards of
+audit events, batch compliance reports, integration with a customer's
+GRC tool.
+
+**Architectural implications.** Bounded work: gRPC proto definition,
+service handler, integration test, and (if invariants require it)
+cross-impl harness coverage for the new request/response messages.
+No new index engine. No wire format change to `OndeEvent`. The
+existing `28/28` byte-identical cross-impl harness covers proof
+artefacts, not service RPCs, so the byte-identical guarantee is not
+affected.
+
+**Effort estimate.** 4-8h for proto + handler + happy/sad-path
+integration test. Excludes any read-latency baseline characterisation
+(see Risk below).
+
+**Risk.** No read-latency baseline exists for `QueryBuilder.execute()`
+or for `Pull` (Q4 UNKNOWN). Before committing to a read-side SLA in a
+pilot contract, measure wall-clock under realistic event volumes
+(target corpus: ≥1M events across ≥10 segments, mixed event types).
+Without this, the architectural decision is unblocked but commercial
+commitments are not.
+
+### F-STORE-QUERY-2 — Business-tag filtering (non-bounded)
+
+**State.** Tags exist as separate signed events on a sibling
+`tags/{producerId}` chain (T17). `TagEvent` proto fields are `name`
+(free-text, alphanumeric + hyphens, ≤64 chars per `TagName.java`
+regex), `target_chain`, `target_hash`, `note`, `signed_by`. No
+key/value support. No server-side index — neither in `RocksDbIndex`
+nor as a separate column family in `CasStore`. No client-facing RPC
+for tag discovery. Producer-side `TagRegistry.lookup(name)` and
+`list()` do full chain walks. SDK has no write-time `.tag(...)`
+ergonomics — tags are an operator-level checkpoint mechanism
+(e.g. `year-end-2025`), not a per-event labelling system.
+
+**Disposition.** Defer to v0.2+. Customer-signal-driven. Design
+document required before implementation.
+
+**Trigger.** Pilot in pharma supply-chain, aviation maintenance, or
+similar domain explicitly requires filtering events by a business
+identifier (`aircraft_tail`, `batch_id`, `case_id`) at query time,
+not as a post-hoc external join.
+
+**Architectural implications.**
+
+- Adding key/value tag fields to the `OndeEvent` envelope is a
+  **wire format change** → bump cross-impl harness (Java + Python +
+  WASM byte-identical) → renegotiate the `28/28` byte-identical
+  guarantee. Non-bounded.
+- Indexing existing `TagEvent.name` payloads server-side (e.g. a
+  new `cf_tag_target` column family populated when a TagEvent is
+  observed on a `tags/{producerId}` chain) is bounded but the
+  expressive ceiling is still 64-char alnum + hyphens with no
+  `key=value` shape — so customers wanting `aircraft_tail=N777UA`
+  semantics must encode the predicate inside the `name` string.
+- Building a label-index entirely outside the protocol decouples the
+  problem from the cross-impl harness but adds operational surface
+  (a separate index store with its own consistency and recovery
+  story).
+
+**Effort estimate.** Range: 30h (constrained server-side indexing of
+existing tag payloads, retaining the 64-char `name`) to 80+h (wire
+format extension of `OndeEvent` envelope + cross-impl harness
+renegotiation). Either path requires a design document covering tag
+semantics, signing/authority model, and query language before code.
+
+### F-STORE-QUERY-3 — Read replicas / scale-out (architectural)
+
+**State.** All client reads route to the primary. Backups reject
+client `Pull` and `Append` with `UNAVAILABLE` until promotion
+(`BackupNodeServiceImpl.java:240-248`). The `writeLock`
+(`OndeNodeServiceImpl.java:97`) is write-only — `Pull` and
+`Heartbeat` do not acquire it — so adding read traffic on the
+primary does not contend with the append path at the lock level.
+RocksDB LSM iterators are concurrent with writes by design. No
+read-latency baseline measured at any concurrency level. No snapshot
+isolation on `QueryBuilder` (RocksDB `ReadOptions` defaulted, no
+`setSnapshot()`).
+
+**Disposition.** Defer to v0.2+. Customer-signal-driven. Performance
+characterisation required before any architectural decision.
+
+**Trigger.** Pilot deploys a public-facing query API with sustained
+concurrency beyond low-frequency operator dashboards (rough
+threshold: >10 concurrent pulls sustained, or aggregations that
+return millions of hashes).
+
+**Architectural options.**
+
+- Re-fence the `promoted` flag in `BackupNodeServiceImpl` to allow a
+  read-only mode on backups (a backup serves `Pull` from its
+  replicated state without accepting `Append`). Requires reasoning
+  about replication-lag visibility — a customer reading from a
+  backup may see a chain head a few hundred ms behind the primary.
+- Build a separate read-replica cluster that follows replication but
+  is operationally independent (its own etcd, its own promotion
+  story, no failover responsibility). More complex deployment;
+  cleaner consistency story.
+- Accept primary-only reads with documented concurrency limits and
+  back-pressure semantics; suitable if pilots stay in the
+  operator-dashboard regime.
+
+**Effort estimate.** 60+h for any option. Design document and
+realistic-load perf characterisation required.
+
+### Surfaced separately (out of scope for F-STORE-QUERY)
+
+Items recorded in `/tmp/store-query-recon.md` "Surfaced separately"
+section. Each is independent of F-STORE-QUERY-1/2/3 and would
+trigger independently:
+
+- `OndeNodeServiceImpl.replicate()` is a stub
+  (`OndeNodeServiceImpl.java:535`); the receiver-side implementation
+  lives in `BackupNodeServiceImpl`. Possible drift between proto and
+  implementation, not investigated.
+- `IndexManager.inferEventType()` returns empty string for
+  non-lifecycle events during rebuild from chain
+  (`IndexManager.java:136-141`); event_type may be lost on first
+  rebuild unless persisted via `IndexEntry` events on disk (D45.2
+  "index-as-chain"), which was not verified.
+- No cancellation / timeout / pagination on `QueryBuilder.execute()`;
+  a query returning millions of hashes can block its caller thread.
+- `cf_segment_meta` (D43 sealed-segment snapshot) and `cf_segments`
+  (segment metadata) appear to overlap partially; not investigated.
+- The 463 eps / p99 5.85 ms baseline runs with `tlsEnabled(false)`
+  (`ThreeNodeClusterIntegrationTest.java:108`). TLS overhead listed
+  as a placeholder in `performance.md`.
+- `ContentRef` (OCR1), `CompoundEvent` (OCP1), and
+  `KeyCompromisedEvent` (OKC1) are payload types recognised by
+  magic-byte prefix but not indexed in any of the three RocksDB
+  query column families.
+- Multi-node cross-machine baseline deferred: the Docker harness in
+  `onde-store/benchmarks/in-jvm-baseline.md:88-122` documents four
+  blocking gaps (no `onde-loadgen` image, Store image not published,
+  HTTP `/health` endpoint missing, env-var config adapter absent).
+
+**Disposition.** No spec patch. No code change in this entry —
+recon-only. Findings F-STORE-QUERY-1/2/3 are deferral records, not
+work items; they activate when their respective triggers fire.
