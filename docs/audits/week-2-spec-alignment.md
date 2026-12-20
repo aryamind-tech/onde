@@ -16,7 +16,7 @@
 #### Divergence T1.1
 **Spec claims:** (line 40) "Producer writes to its own local Chronicle Queue on its own local disk."
 
-**Code reality:** Uses custom `OndeSegment` (mmap'd append-only segments), not Chronicle Queue. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/segment/OndeSegment.java` lines 1-63.
+**Code reality:** Uses custom `OndeSegment` (mmap'd append-only segments), not Chronicle Queue. See `~/projects/onde/onde-core/src/main/java/io/onde/core/segment/OndeSegment.java` lines 1-63.
 
 **Category:** A
 
@@ -46,7 +46,7 @@
 #### Divergence T3.1
 **Spec claims:** (line 329-331) "Chronicle Queue segment corruption — Node detects via internal checksum. Enters read-only mode."
 
-**Code reality:** `OndeSegment` detects CRC mismatches and calls `CorruptionListener`. OndeSegment has CRC32 per record, not Chronicle's format. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/segment/OndeSegment.java` lines 19-76.
+**Code reality:** `OndeSegment` detects CRC mismatches and calls `CorruptionListener`. OndeSegment has CRC32 per record, not Chronicle's format. See `~/projects/onde/onde-core/src/main/java/io/onde/core/segment/OndeSegment.java` lines 19-76.
 
 **Category:** A
 
@@ -76,7 +76,7 @@
 #### Divergence T5.1
 **Spec claims:** (line 465) "Internal Log Sharding — automatic, transparent. Shard routing is deterministic: hash(event.key) % shard_count."
 
-**Code reality:** No sharding implemented in `ProducerContext`. Single segment per producer shard ID. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/producer/ProducerContext.java` lines 58-113. Sharding is deferred.
+**Code reality:** No sharding implemented in `ProducerContext`. Single segment per producer shard ID. See `~/projects/onde/onde-core/src/main/java/io/onde/core/producer/ProducerContext.java` lines 58-113. Sharding is deferred.
 
 **Category:** B
 
@@ -89,7 +89,7 @@
 #### Divergence T5.2
 **Spec claims:** (line 199) "Deduplication index in MapDB. Checked atomically with CAS."
 
-**Code reality:** Deduplication is in RocksDB column family `cf_dedup`, not MapDB. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/cas/CasStore.java` lines 63-75.
+**Code reality:** Deduplication is in RocksDB column family `cf_dedup`, not MapDB. See `~/projects/onde/onde-core/src/main/java/io/onde/core/cas/CasStore.java` lines 63-75.
 
 **Category:** A
 
@@ -102,7 +102,7 @@
 #### Divergence T5.3
 **Spec claims:** (line 540-543) "FSYNC_OS ~1 μs, max data loss up to 30 seconds"
 
-**Code reality:** `FsyncMode` enum exists with `PER_WRITE`, `PER_BATCH`, `OS`. Defaults match spec. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/producer/ProducerContext.java` line 67: `DEFAULT_FSYNC_MODE = FsyncMode.PER_BATCH`.
+**Code reality:** `FsyncMode` enum exists with `PER_WRITE`, `PER_BATCH`, `OS`. Defaults match spec. See `~/projects/onde/onde-core/src/main/java/io/onde/core/producer/ProducerContext.java` line 67: `DEFAULT_FSYNC_MODE = FsyncMode.PER_BATCH`.
 
 **Category:** N/A
 
@@ -115,7 +115,7 @@
 #### Divergence T6.1
 **Spec claims:** (line 545-559) "Intra-Region — SYNC with 1 backup. Primary acks after backup confirms."
 
-**Code reality:** Code implements 3-node active topology: primary + 2 backups, all-acks for REGIONAL. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 36-50.
+**Code reality:** Code implements 3-node active topology: primary + 2 backups, all-acks for REGIONAL. See `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 36-50.
 
 **Category:** C
 
@@ -128,7 +128,7 @@
 #### Divergence T6.2
 **Spec claims:** (line 628-630) "etcd lease — Registers current primary address for client discovery. Updated after promotion."
 
-**Code reality:** Code uses generation-based CAS (compare-and-swap) in etcd, not TTL leases. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/PrimarySelfCheck.java` lines 14-41, which validates generation before each ack, not lease expiry.
+**Code reality:** Code uses generation-based CAS (compare-and-swap) in etcd, not TTL leases. See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/PrimarySelfCheck.java` lines 14-41, which validates generation before each ack, not lease expiry.
 
 **Category:** C
 
@@ -141,7 +141,7 @@
 #### Divergence T6.3
 **Spec claims:** (line 558) "Phi Accrual detects primary failure directly. Backup promotes. etcd updated. Zero orphaned events — SYNC ensures backup has every REGIONAL event."
 
-**Code reality:** Phi Accrual threshold is `DEFAULT_THRESHOLD = 8.0` (spec does not name a default). Promotion is via `BackupPromoter` which writes a higher generation to etcd. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/detection/PhiAccrualDetector.java` and `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/BackupPromoter.java`.
+**Code reality:** Phi Accrual threshold is `DEFAULT_THRESHOLD = 8.0` (spec does not name a default). Promotion is via `BackupPromoter` which writes a higher generation to etcd. See `~/projects/onde/onde-server/src/main/java/io/onde/server/detection/PhiAccrualDetector.java` and `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/BackupPromoter.java`.
 
 **Category:** A
 
@@ -152,7 +152,7 @@
 #### Divergence T6.4
 **Spec claims:** (line 553-556) "Grace period: 10 seconds. Configurable per deployment."
 
-**Code reality:** `GracePeriodManager.DEFAULT_GRACE_PERIOD = Duration.ofSeconds(10)`. Matches exactly. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/GracePeriodManager.java` line 80.
+**Code reality:** `GracePeriodManager.DEFAULT_GRACE_PERIOD = Duration.ofSeconds(10)`. Matches exactly. See `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/GracePeriodManager.java` line 80.
 
 **Category:** N/A
 
@@ -163,7 +163,7 @@
 #### Divergence T6.5
 **Spec claims:** (line 632-641) "Primary validates lease before every ack. If lease has expired, primary steps down."
 
-**Code reality:** Primary calls `PrimarySelfCheck.verify()` which checks generation (not lease expiry). Cache TTL is 200ms. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/PrimarySelfCheck.java` lines 40-41, 102-127.
+**Code reality:** Primary calls `PrimarySelfCheck.verify()` which checks generation (not lease expiry). Cache TTL is 200ms. See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/PrimarySelfCheck.java` lines 40-41, 102-127.
 
 **Category:** A
 
@@ -206,7 +206,7 @@
 #### Divergence T18.1
 **Spec claims:** (line 1089-1091) "Read cache: max-size-mb: 2048 (LRU eviction). verify-on-load: true (Merkle verify on first cache load)."
 
-**Code reality:** `ReadCache.DEFAULT_MAX_SIZE_BYTES = 2L * 1024 * 1024 * 1024` (2 GiB, matches spec). Merkle verification hook is wired but Merkle root is not yet in SegmentMetadata. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/read/ReadCache.java` lines 56-90.
+**Code reality:** `ReadCache.DEFAULT_MAX_SIZE_BYTES = 2L * 1024 * 1024 * 1024` (2 GiB, matches spec). Merkle verification hook is wired but Merkle root is not yet in SegmentMetadata. See `~/projects/onde/onde-server/src/main/java/io/onde/server/read/ReadCache.java` lines 56-90.
 
 **Category:** A
 
@@ -221,7 +221,7 @@
 #### Divergence T23.1
 **Spec claims:** (implicit in T4, T6) "No quorum-based fast-path (e.g., acks from N-of-2M backups for REGIONAL)."
 
-**Code reality:** Code strictly requires all active backups in the active set to ack for REGIONAL. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 39-40: "strict-AND of per-backup outcomes — REGIONAL only when every backup acked."
+**Code reality:** Code strictly requires all active backups in the active set to ack for REGIONAL. See `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 39-40: "strict-AND of per-backup outcomes — REGIONAL only when every backup acked."
 
 **Category:** N/A
 
@@ -234,7 +234,7 @@
 #### Divergence T28.1
 **Spec claims:** (line 1605) "First start: Onde generates ECDSA P-256 keypair. Certificate is self-signed."
 
-**Code reality:** ECDSA P-256 generation is implemented in `KeyManager`. Self-signed certificates: Not found in provided file list. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/crypto/KeyManager.java` (referenced in KeyFingerprint.java).
+**Code reality:** ECDSA P-256 generation is implemented in `KeyManager`. Self-signed certificates: Not found in provided file list. See `~/projects/onde/onde-core/src/main/java/io/onde/core/crypto/KeyManager.java` (referenced in KeyFingerprint.java).
 
 **Category:** A
 
@@ -247,7 +247,7 @@
 #### Divergence T28.2
 **Spec claims:** (line 1631) "Netty TLS already in gRPC. BouncyCastle already present. Total security layer: ~200 lines."
 
-**Code reality:** `OndeNodeServer` throws an exception when `tlsEnabled=true`: "TLS support is not yet wired up — set tlsEnabled=false for dev or wait for the mTLS prompt." See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/OndeNodeServer.java`.
+**Code reality:** `OndeNodeServer` throws an exception when `tlsEnabled=true`: "TLS support is not yet wired up — set tlsEnabled=false for dev or wait for the mTLS prompt." See `~/projects/onde/onde-server/src/main/java/io/onde/server/OndeNodeServer.java`.
 
 **Category:** B
 
@@ -262,7 +262,7 @@
 #### Divergence T29.1
 **Spec claims:** (line 1635-1657) "etcd address spaces: /onde/producers/{id}/primary, /onde/cluster/backups/{id}, implicit others"
 
-**Code reality:** Code uses `/onde/producers/{id}` for primary records (generation-based). Active-set records live in a separate address space. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/CoordinationStore.java` (interface contract) and `EtcdCoordinator` implementation.
+**Code reality:** Code uses `/onde/producers/{id}` for primary records (generation-based). Active-set records live in a separate address space. See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/CoordinationStore.java` (interface contract) and `EtcdCoordinator` implementation.
 
 **Category:** A
 
@@ -288,7 +288,7 @@
 #### Divergence T34.1
 **Spec claims:** (line 2023-2026) "Backup nodes: 1 per primary. Spec: 8 vCPU, 32GB RAM. Purpose: SYNC replica, hot standby, read replica."
 
-**Code reality:** Code implements N-backup active set (week 2 enhancement). Multiple backups per primary, all-acks for REGIONAL. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSet.java` line 21.
+**Code reality:** Code implements N-backup active set (week 2 enhancement). Multiple backups per primary, all-acks for REGIONAL. See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSet.java` line 21.
 
 **Category:** C
 
@@ -302,7 +302,7 @@
 
 ### I1 — No silent data loss
 
-**Mechanism in code:** `MultiBackupReplicationManager` enforces strict-AND: REGIONAL only when all backups ack. Grace period queues events to `cf_degradation`. After grace period, `WriteUnavailableException` is thrown. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/GracePeriodManager.java` lines 77-90 (State enum) and `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 35-50.
+**Mechanism in code:** `MultiBackupReplicationManager` enforces strict-AND: REGIONAL only when all backups ack. Grace period queues events to `cf_degradation`. After grace period, `WriteUnavailableException` is thrown. See `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/GracePeriodManager.java` lines 77-90 (State enum) and `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 35-50.
 
 **Enforcement:** ✓ Verified in code.
 
@@ -310,7 +310,7 @@
 
 ### I2 — No chain break after ack
 
-**Mechanism in code:** `CasStore.compareAndSwap()` prevents append unless parent hash matches current head. Hash is computed before fsync. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/chain/HashComputer.java` lines 64-92 (hash preimage layout includes parent_hash).
+**Mechanism in code:** `CasStore.compareAndSwap()` prevents append unless parent hash matches current head. Hash is computed before fsync. See `~/projects/onde/onde-core/src/main/java/io/onde/core/chain/HashComputer.java` lines 64-92 (hash preimage layout includes parent_hash).
 
 **Enforcement:** ✓ Verified in code.
 
@@ -318,7 +318,7 @@
 
 ### I3 — No duplicate ack per idempotency token
 
-**Mechanism in code:** `CasStore.putDedupEntry()` is atomic put-if-absent in `cf_dedup` column family. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/cas/CasStore.java` lines 63-75.
+**Mechanism in code:** `CasStore.putDedupEntry()` is atomic put-if-absent in `cf_dedup` column family. See `~/projects/onde/onde-core/src/main/java/io/onde/core/cas/CasStore.java` lines 63-75.
 
 **Enforcement:** ✓ Verified in code.
 
@@ -326,7 +326,7 @@
 
 ### I4 — No double primary per shard
 
-**Mechanism in code:** `PrimarySelfCheck.verify()` validates generation before every ack. Backup promotion increments generation via etcd CAS. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/PrimarySelfCheck.java` lines 38-127.
+**Mechanism in code:** `PrimarySelfCheck.verify()` validates generation before every ack. Backup promotion increments generation via etcd CAS. See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/PrimarySelfCheck.java` lines 38-127.
 
 **Enforcement:** ✓ Verified in code.
 
@@ -334,7 +334,7 @@
 
 ### I5 — No undetected tampering
 
-**Mechanism in code:** `HashComputer.preimage()` includes parent_hash; any modification breaks the chain. Verification is via SHA256. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/chain/HashComputer.java` lines 98-126.
+**Mechanism in code:** `HashComputer.preimage()` includes parent_hash; any modification breaks the chain. Verification is via SHA256. See `~/projects/onde/onde-core/src/main/java/io/onde/core/chain/HashComputer.java` lines 98-126.
 
 **Enforcement:** ✓ Verified in code.
 
@@ -350,7 +350,7 @@
 
 ### I7 — No producer state machine interference
 
-**Mechanism in code:** Independent `CasStore` entries per producer shard (keyed by "producerId/shardId"). Independent `OndeSegment` per producer. Independent replication state in `MultiBackupReplicationManager`. See `/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/cas/CasStore.java` lines 38-40 (per-producer keys).
+**Mechanism in code:** Independent `CasStore` entries per producer shard (keyed by "producerId/shardId"). Independent `OndeSegment` per producer. Independent replication state in `MultiBackupReplicationManager`. See `~/projects/onde/onde-core/src/main/java/io/onde/core/cas/CasStore.java` lines 38-40 (per-producer keys).
 
 **Enforcement:** ✓ Verified in code.
 
@@ -366,7 +366,7 @@
 
 ### I-3N-1 — REGIONAL requires all active backups (week 2 addition, 02.07)
 
-**Mechanism in code:** `MultiBackupReplicationManager` strict-AND: "REGIONAL only when every backup acked (invariant I-3N-1)". See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 39-40, 47-50.
+**Mechanism in code:** `MultiBackupReplicationManager` strict-AND: "REGIONAL only when every backup acked (invariant I-3N-1)". See `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 39-40, 47-50.
 
 **Enforcement:** ✓ Verified in code. **NOT IN SPEC YET — needs addition.**
 
@@ -386,7 +386,7 @@ confirmations). This is the distinction between active-set reconfiguration
 
 ### I-3N-2 — Independent per-backup degradation (week 2 addition, 02.07)
 
-**Mechanism in code:** Each backup has its own `GracePeriodManager` with independent state (HEALTHY/DEGRADED/WRITE_BLOCKED). See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 69-75 (backups map, one GracePeriodManager per backup).
+**Mechanism in code:** Each backup has its own `GracePeriodManager` with independent state (HEALTHY/DEGRADED/WRITE_BLOCKED). See `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 69-75 (backups map, one GracePeriodManager per backup).
 
 **Enforcement:** ✓ Verified in code. **NOT IN SPEC YET — implicit.**
 
@@ -394,7 +394,7 @@ confirmations). This is the distinction between active-set reconfiguration
 
 ### I-AS-1 — Active-set atomic reconfiguration (week 2 addition, 02.07b)
 
-**Mechanism in code:** `ActiveSetManager` ensures the active set is committed in etcd via CAS before the ack semantics relax (REGIONAL requires all members of that committed set). See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSetManager.java` (interface) and comments in `MultiBackupReplicationManager` lines 88-91.
+**Mechanism in code:** `ActiveSetManager` ensures the active set is committed in etcd via CAS before the ack semantics relax (REGIONAL requires all members of that committed set). See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSetManager.java` (interface) and comments in `MultiBackupReplicationManager` lines 88-91.
 
 **Enforcement:** ✓ Partially verified. **NOT IN SPEC YET — needs new section.**
 
@@ -422,7 +422,7 @@ Active-set invariants:
 
 ### I-AS-2 — Minimum-replicas floor (week 2 addition, 02.07b)
 
-**Mechanism in code:** `ActiveSet.meetsMinimumFloor()` checks `totalDisks() >= minReplicas`. `ActiveSetManager.removeBackupFromActiveSet()` refuses removal if it would breach the floor. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSet.java` lines 48-52.
+**Mechanism in code:** `ActiveSet.meetsMinimumFloor()` checks `totalDisks() >= minReplicas`. `ActiveSetManager.removeBackupFromActiveSet()` refuses removal if it would breach the floor. See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSet.java` lines 48-52.
 
 **Enforcement:** ✓ Verified in code. **NOT IN SPEC YET — part of T6.X above.**
 
@@ -430,7 +430,7 @@ Active-set invariants:
 
 ### I-AS-3 — Atomic CAS reconfiguration (week 2 addition, 02.07b)
 
-**Mechanism in code:** `ActiveSetManager` updates via etcd CAS on generation. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSetMembershipCheck.java` (validates membership against current generation).
+**Mechanism in code:** `ActiveSetManager` updates via etcd CAS on generation. See `~/projects/onde/onde-server/src/main/java/io/onde/server/coordination/ActiveSetMembershipCheck.java` (validates membership against current generation).
 
 **Enforcement:** ✓ Verified in code. **NOT IN SPEC YET — part of T6.X above.**
 
@@ -438,7 +438,7 @@ Active-set invariants:
 
 ### I-AS-4 — Per-event provenance (week 2 addition, 02.08b)
 
-**Mechanism in code:** `MultiBackupReplicationManager` writes `ActiveSetMetadata` to `cf_active_set_meta` after every successful replication. See `/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 77-86 (metadataWriteSuccess/Failure counters and comment on line 78: "Per-event active-set provenance write").
+**Mechanism in code:** `MultiBackupReplicationManager` writes `ActiveSetMetadata` to `cf_active_set_meta` after every successful replication. See `~/projects/onde/onde-server/src/main/java/io/onde/server/replication/MultiBackupReplicationManager.java` lines 77-86 (metadataWriteSuccess/Failure counters and comment on line 78: "Per-event active-set provenance write").
 
 **Enforcement:** ✓ Verified in code. **NOT IN SPEC YET — needs addition to T6.X or new section.**
 

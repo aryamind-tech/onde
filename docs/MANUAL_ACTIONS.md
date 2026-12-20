@@ -83,7 +83,7 @@ starter) and the security invariant (SunPKCS11 handle; key material
 stays in the HSM). Required for Spring Boot starter compilation against
 `OndeAutoConfiguration.java:265`.
 
-**Code:** `/home/othman/projects/onde-sdk-java/src/main/java/io/onde/sdk/pkcs11/Pkcs11EventSigner.java`
+**Code:** `~/projects/onde-sdk-java/src/main/java/io/onde/sdk/pkcs11/Pkcs11EventSigner.java`
 
 F-19 disposition is logged in `onde-verify-python/findings.md`. No
 further operator action required.
@@ -114,7 +114,7 @@ wave was already pushed in earlier sessions.
 - All 5 Maven repos `mvn -B -ntp verify` → BUILD SUCCESS
 - `mvn -P release help:effective-pom` resolves on the 3 publishers
   (central-publishing-maven-plugin v0.10.0 wires into release profile)
-- No uncommitted changes anywhere except `/home/othman/projects/onde-license-issuer/`
+- No uncommitted changes anywhere except `~/projects/onde-license-issuer/`
   (sibling staging tree; operator initialises with `git init` + `gh repo create`)
 - `onde-verify-python/findings.md`: only F-7 (deferred per D43.4) +
   F-18 (deferred follow-up) remain OPEN.
@@ -131,7 +131,7 @@ Phase 0 (the v3.1.x internal churn never tagged publicly; see
 
 **Required when ready:**
 ```bash
-cd /home/othman/projects/onde
+cd ~/projects/onde
 git tag -s spec-v3.0 -m "Onde technical specification v3.0"
 git push origin spec-v3.0
 ```
@@ -162,13 +162,13 @@ gh repo view aryamind-tech/onde-sdk-java-pro-spring-boot-starter
 **Prompt:** 05 (07.03 verify-onde-io deployment).
 
 **Code shipped locally:**
-- `/home/othman/projects/onde-verify-wasm/.github/workflows/deploy-verify-site.yml`
-- `/home/othman/projects/onde-verify-wasm/web/{index.html,main.js,style.css}`
-- `/home/othman/projects/onde-verify-wasm/web/sample-payments.owp`
+- `~/projects/onde-verify-wasm/.github/workflows/deploy-verify-site.yml`
+- `~/projects/onde-verify-wasm/web/{index.html,main.js,style.css}`
+- `~/projects/onde-verify-wasm/web/sample-payments.owp`
   + `sample-payments-tampered.owp`
-- `/home/othman/projects/onde-verify-wasm/tests/web/canary.js`
+- `~/projects/onde-verify-wasm/tests/web/canary.js`
   (cross-impl verdict canary — runs WASM directly, no browser)
-- `/home/othman/projects/onde-verify-wasm/tests/web/no-network.test.js`
+- `~/projects/onde-verify-wasm/tests/web/no-network.test.js`
   (CI-only Playwright + Chromium gate — loads the page in a real
   browser, intercepts requests, FAILS the deploy if any cross-origin
   fetch leaks. Belt-and-suspenders alongside CSP `connect-src 'self'`.)
@@ -354,7 +354,7 @@ testing + emergency offline issuance.
    gh repo create aryamind-tech/onde-license-issuer --private \
        --description "Aryamind operator infrastructure: license JWT issuance workflow"
    # Push the workflow + README from the local staging directory:
-   cd /home/othman/projects/onde-license-issuer
+   cd ~/projects/onde-license-issuer
    git init && git add . && git commit -m "initial setup"
    git remote add origin git@github.com:aryamind-tech/onde-license-issuer.git
    git push -u origin main
@@ -369,7 +369,7 @@ testing + emergency offline issuance.
        --body 'ghp_...your-existing-PAT...'
    ```
    The workflow file, README, and `.gitignore` are pre-staged for you at
-   `/home/othman/projects/onde-license-issuer/` (LAUNCH.02 Stage B work).
+   `~/projects/onde-license-issuer/` (LAUNCH.02 Stage B work).
 3. **Commit the public key to witness + store** — **DONE 2026-05-11**:
    - `onde-witness/witness-server/src/main/resources/license/license-public-key.pem`
      (commit `db4fd32`)
@@ -573,7 +573,7 @@ testing + emergency offline issuance.
 **Prompt:** 14 (10.06 K8s integration test plan).
 
 **Code shipped:** complete artefact bundle at
-`/home/othman/projects/onde-witness/docs/test-plans/k8s-rancher/`:
+`~/projects/onde-witness/docs/test-plans/k8s-rancher/`:
 - `README.md` (~480 lines, customer-facing plan)
 - `manifests/` (9 YAML files: namespace, Kafka, PVC, Witness deployment,
   license secret, producer Jobs, verify Job)
@@ -821,11 +821,11 @@ pre-GA gate, not a per-commit gate).
 **Prompt:** 18 (10.01 marketing site).
 
 **Code shipped:**
-- `/home/othman/projects/onde/site/` — 15 files: 4 Phase 1 pages
+- `~/projects/onde/site/` — 15 files: 4 Phase 1 pages
   (index, verify, about, contact), 4 Phase 2 pages (witness, store,
   docs, press), shared `style.css` + `script.js`, blog posts (Phase 1
   + Phase 2 launch announcements), demo video script.
-- `/home/othman/projects/onde/site/functions/pilot-inquiry.js` —
+- `~/projects/onde/site/functions/pilot-inquiry.js` —
   Cloudflare Pages Function (Stage B §12 backend). Receives the pilot
   inquiry form POST, validates the fields, forwards to SendGrid, and
   returns a "thank you" HTML page. Honeypot field included for trivial
@@ -873,7 +873,7 @@ pre-GA gate, not a per-commit gate).
 **Prompt:** 17 (10.04 onboarding playbook).
 
 **Code shipped:** Two playbooks + shared content + 8 templates at
-`/home/othman/projects/onde/docs/customer-success/`.
+`~/projects/onde/docs/customer-success/`.
 
 **Operator actions:**
 1. **Legal review** of contract templates (MSA, SoW, Software License

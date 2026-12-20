@@ -1,8 +1,8 @@
 # Spec v2.2 — Changelog
 
-Generated alongside `/home/othman/projects/onde/docs/onde_technical_spec_v2.2.docx`
+Generated alongside `~/projects/onde/docs/onde_technical_spec_v2.2.docx`
 by `/tmp/spec-v2.2-build.py`. Source spec was
-`/home/othman/projects/onde/docs/onde_technical_spec_v2.1.docx` (unchanged).
+`~/projects/onde/docs/onde_technical_spec_v2.1.docx` (unchanged).
 
 ## Why v2.2
 

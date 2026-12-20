@@ -75,11 +75,11 @@ Generated: 2026-04-30T12:04:46.737398+00:00
 
 ## Output path
 
-The prompt requested output at `/mnt/user-data/outputs/onde_technical_spec_v2.1.docx`. That directory does not exist on this host and cannot be created without elevated permissions. Output was redirected to `/home/othman/projects/onde/docs/onde_technical_spec_v2.1.docx`, which is writable and lives alongside the source spec.
+The prompt requested output at `/mnt/user-data/outputs/onde_technical_spec_v2.1.docx`. That directory does not exist on this host and cannot be created without elevated permissions. Output was redirected to `~/projects/onde/docs/onde_technical_spec_v2.1.docx`, which is writable and lives alongside the source spec.
 
 ## Tooling
 
-Neither `python-docx` nor a JavaScript generator script (`/home/othman/projects/onde/spec/generate_technical_spec.js`) was available. Pip is not installed and `apt install python3-docx` requires sudo. The transformer therefore manipulates `word/document.xml` directly: regex-driven textual replacement for in-paragraph edits, and emission of minimal OOXML `<w:p>` paragraphs for new sections, using styles (Heading1, Heading2, Heading3, ListParagraph) that already exist in the docx's `word/styles.xml`. This is robust for Word/LibreOffice rendering but does not preserve every micro-style of the original document.
+Neither `python-docx` nor a JavaScript generator script (`~/projects/onde/spec/generate_technical_spec.js`) was available. Pip is not installed and `apt install python3-docx` requires sudo. The transformer therefore manipulates `word/document.xml` directly: regex-driven textual replacement for in-paragraph edits, and emission of minimal OOXML `<w:p>` paragraphs for new sections, using styles (Heading1, Heading2, Heading3, ListParagraph) that already exist in the docx's `word/styles.xml`. This is robust for Word/LibreOffice rendering but does not preserve every micro-style of the original document.
 
 ## Anchor-text deviations
 

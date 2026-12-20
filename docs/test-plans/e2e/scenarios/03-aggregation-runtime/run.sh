@@ -30,7 +30,7 @@ export E2E_SCENARIO_DIR
 source "${E2E_SCENARIO_DIR}/../../lib/common.sh"
 
 SCENARIO="03-aggregation-runtime"
-SDK_PRO_DIR="/home/othman/projects/onde-sdk-java-pro"
+SDK_PRO_DIR="~/projects/onde-sdk-java-pro"
 TEST_PATTERN="AggregationRuntimeE2ETest,AggregationPartialEmissionTest"
 
 E2E_RESULTS_DIR="$(scenario_results_dir "${SCENARIO}")"

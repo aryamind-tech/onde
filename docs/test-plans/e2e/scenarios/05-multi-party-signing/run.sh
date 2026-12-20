@@ -17,7 +17,7 @@ export E2E_SCENARIO_DIR
 source "${E2E_SCENARIO_DIR}/../../lib/common.sh"
 
 SCENARIO="05-multi-party-signing"
-SDK_PRO_DIR="/home/othman/projects/onde-sdk-java-pro"
+SDK_PRO_DIR="~/projects/onde-sdk-java-pro"
 TEST_CLASS="MultiPartySigningE2ETest"
 
 E2E_RESULTS_DIR="$(scenario_results_dir "${SCENARIO}")"

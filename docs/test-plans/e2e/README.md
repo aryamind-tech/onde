@@ -23,7 +23,7 @@ peak-throughput + sustained-load; these scenarios close the
 Each scenario is self-contained:
 
 ```bash
-cd /home/othman/projects/onde/docs/test-plans/e2e
+cd ~/projects/onde/docs/test-plans/e2e
 ./scenarios/01-single-producer-happy-path/run.sh
 ./scenarios/02-multi-anchor-store-side/run.sh
 ./scenarios/03-aggregation-runtime/run.sh

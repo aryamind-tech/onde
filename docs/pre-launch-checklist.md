@@ -654,7 +654,7 @@ have NOT happened and require live system access."
 7 repos, see push-checklist.md):**
 
 - License issuer CLI env-var mode + GitHub Actions workflow
-  staged at `/home/othman/projects/onde-license-issuer/`
+  staged at `~/projects/onde-license-issuer/`
 - Production license public key (RSA-4096, SHA-256
   `445ebe2e11ae2c4f148ea1c88f8fc44850c03841657e79f1c5373e57665ed27a`)
   committed byte-for-byte into both witness-server and store-server

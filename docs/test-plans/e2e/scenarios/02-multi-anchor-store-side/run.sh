@@ -20,7 +20,7 @@ export E2E_SCENARIO_DIR
 source "${E2E_SCENARIO_DIR}/../../lib/common.sh"
 
 SCENARIO="02-multi-anchor-store-side"
-STORE_DIR="/home/othman/projects/onde-store"
+STORE_DIR="~/projects/onde-store"
 TEST_CLASS="AnchorRuntimeE2ETest"
 
 E2E_RESULTS_DIR="$(scenario_results_dir "${SCENARIO}")"

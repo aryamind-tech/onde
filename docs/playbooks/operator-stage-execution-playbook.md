@@ -131,18 +131,18 @@ testing, soak testing, and customer onboarding playbook lock-in.
 - WSL/Linux desktop or VM with 8+ GB RAM
 - IntelliJ IDEA Ultimate preferred (Spring Boot run-config support);
   Community works for Exercises A–C
-- `/home/othman/projects` is NOT a Maven project (no parent pom —
+- `~/projects` is NOT a Maven project (no parent pom —
   intentional, so each Onde repo stays an independent git
   submodule-style root). To get one IntelliJ window across all
   four repos:
-    1. File → Open → `/home/othman/projects/onde-verify/pom.xml`
+    1. File → Open → `~/projects/onde-verify/pom.xml`
        → "Open as Project" → trust project.
     2. In the Maven tool window (right gutter), click `+` ("Add
        Maven Project") and select each of:
-         /home/othman/projects/onde-witness/pom.xml
-         /home/othman/projects/onde-store/pom.xml
-         /home/othman/projects/onde-sdk-java/pom.xml
-         /home/othman/projects/onde-sdk-java-pro-spring-boot-starter/pom.xml
+         ~/projects/onde-witness/pom.xml
+         ~/projects/onde-store/pom.xml
+         ~/projects/onde-sdk-java/pom.xml
+         ~/projects/onde-sdk-java-pro-spring-boot-starter/pom.xml
        Each shows up as a "Linked Maven Project" — sibling root,
        not child module. No wrapper pom needed.
     3. Sync (the elephant icon). All four roots now share one
@@ -204,7 +204,7 @@ Path 1 — Application Run Configuration on the root command:
     Main class:     io.onde.verify.cli.OndeVerifyCli
     Module:         onde-verify.main
     Working dir:    $MODULE_WORKING_DIR$
-    Program args:   /home/othman/projects/onde-verify-python/\
+    Program args:   ~/projects/onde-verify-python/\
                     tests/corpus/valid/V01-vector-a-genesis-single-leaf.owp
                     (just the path — NO `verify` prefix)
     VM options:     -ea
@@ -213,7 +213,7 @@ Path 1 — Application Run Configuration on the root command:
 
   Duplicate (right-click → Copy Configuration):
     Name:           OndeVerify — tampered T05
-    Program args:   /home/othman/projects/onde-verify-python/\
+    Program args:   ~/projects/onde-verify-python/\
                     tests/corpus/tampered/T05-header-byte-flip.owp
 
   Run each from the toolbar picker. IntelliJ shows the exit code
@@ -229,8 +229,8 @@ Path 2 — JUnit smoke under onde-verify (faster iteration):
 
   Optional 10-minute addition: create FixtureSmokeTest.java in
   the same package — @ParameterizedTest over the corpus dirs:
-      /home/othman/projects/onde-verify-python/tests/corpus/valid/
-      /home/othman/projects/onde-verify-python/tests/corpus/tampered/
+      ~/projects/onde-verify-python/tests/corpus/valid/
+      ~/projects/onde-verify-python/tests/corpus/tampered/
   Read each via OwpFileReader.read(path), verify via
   OwpVerifier.verify(file), assert valid/* → Result.VERIFIED,
   tampered/* → Result.FAILED + a check() that matches the
@@ -280,7 +280,7 @@ produce events, get a .owp out, verify it via the Exercise A
 config. All driven by Run Configurations; no packaged jar.
 
 Pre-step (IntelliJ Terminal tool window):
-  cd /home/othman/projects/onde-witness/deploy/local
+  cd ~/projects/onde-witness/deploy/local
   docker-compose up -d kafka
 
 Run Configuration: Spring Boot (Ultimate) OR Application (Community)
@@ -674,7 +674,7 @@ Execute only when ALL Stage C items are GREEN.
 
 4. **Spec tag promotion** (after all 3 repos released):
    ```bash
-   cd /home/othman/projects/onde
+   cd ~/projects/onde
    git tag -s spec-v3.0 -m "Onde technical spec v3.0 — initial launch baseline"
    git push origin spec-v3.0
    ```

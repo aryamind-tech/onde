@@ -19,7 +19,7 @@ export E2E_SCENARIO_DIR
 source "${E2E_SCENARIO_DIR}/../../lib/common.sh"
 
 SCENARIO="07-multi-node-cluster"
-STORE_DIR="/home/othman/projects/onde-store"
+STORE_DIR="~/projects/onde-store"
 TEST_CLASS="ThreeNodeClusterIntegrationTest"
 
 E2E_RESULTS_DIR="$(scenario_results_dir "${SCENARIO}")"

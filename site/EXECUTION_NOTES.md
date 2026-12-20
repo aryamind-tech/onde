@@ -143,7 +143,7 @@ Per the prompt acceptance criteria:
 
 ## Repos and commit
 
-- Repo: `/home/othman/projects/onde` (PRIMARY meta-repo)
+- Repo: `~/projects/onde` (PRIMARY meta-repo)
 - Local commit only; no push, no tags.
 - Commit SHA recorded in the task report after `git commit` lands.
 

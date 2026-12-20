@@ -133,7 +133,7 @@ the pre-release manual check is the second line of defense.
 
 ```bash
 for repo in onde-protocol onde-sdk-java onde-verify; do
-    cd "/home/othman/projects/$repo"
+    cd "~/projects/$repo"
     mvn -B -ntp -DskipTests package -q
     jar=$(find target -name "*.jar" -not -name "*sources*" -not -name "*javadoc*" | head -1)
     contents=$(unzip -l "$jar" 2>/dev/null | grep -iE "META-INF/(LICENSE|NOTICE)" || true)
@@ -168,7 +168,7 @@ Confirm the timestamps match the latest workflow run.
 ## 4. Cross-impl harness 28/28 three-way agreement
 
 ```bash
-cd /home/othman/projects/onde-verify-python && python -m pytest -q
+cd ~/projects/onde-verify-python && python -m pytest -q
 ```
 
 Expect: all green. Any failure → block release until investigated;

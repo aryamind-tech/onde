@@ -83,7 +83,7 @@ facing channels).
 
 ### Account-side
 - Create `aryamind-tech/onde-license-issuer` private repo and push
-  the staged tree at `/home/othman/projects/onde-license-issuer/`.
+  the staged tree at `~/projects/onde-license-issuer/`.
 - **Sonatype Central Portal** account (not OSSRH — sunset 2025-06-30)
   for `ma.aryamind.onde` namespace. Sign in at
   `https://central.sonatype.com/` with the existing OSSRH credentials

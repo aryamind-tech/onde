@@ -46,7 +46,7 @@
       "id": "D1-CRIT-1",
       "title": "onde/LICENSE.txt missing",
       "details": "onde/README.md links to LICENSE.txt and onde/pom.xml declares BUSL 1.1, but no LICENSE or LICENSE.txt file exists at the repo root. find ~/projects/onde -maxdepth 3 -iname 'license*' returns nothing.",
-      "file": "/home/othman/projects/onde/LICENSE.txt",
+      "file": "~/projects/onde/LICENSE.txt",
       "line": null,
       "remediation": "Add the Business Source License 1.1 text with Additional Use Grant and Change Date populated."
     },
@@ -72,7 +72,7 @@
       "id": "D1-MIN-1",
       "title": "onde README has no explicit status line",
       "details": "Other repos use a 'Status' section. onde/README.md does not declare its own status.",
-      "file": "/home/othman/projects/onde/README.md",
+      "file": "~/projects/onde/README.md",
       "line": null,
       "remediation": "Add a '## Status' section to onde/README.md echoing 'v1 launch. BUSL 1.1.'"
     },
@@ -85,7 +85,7 @@
       "id": "D1-MIN-2",
       "title": "onde-connect README has no explicit status line",
       "details": "No 'Status' line. Plus README content describes the OLD connector framework definition, not the v2.3 cross-org-protocol definition (see D7-CRIT-1).",
-      "file": "/home/othman/projects/onde-connect/README.md",
+      "file": "~/projects/onde-connect/README.md",
       "line": null,
       "remediation": "Add status line; resolve D7-CRIT-1 first."
     },
@@ -98,7 +98,7 @@
       "id": "D1-MIN-3",
       "title": "onde-connect groupId differs from other repos",
       "details": "onde-connect uses io.onde.connect; all other repos use io.onde.",
-      "file": "/home/othman/projects/onde-connect/pom.xml",
+      "file": "~/projects/onde-connect/pom.xml",
       "line": null,
       "remediation": "Either keep deliberately or normalise to io.onde."
     },
@@ -111,7 +111,7 @@
       "id": "D2-CRIT-1",
       "title": "Apache 2.0 modules depend on BUSL onde-core (license boundary violation)",
       "details": "onde-sdk-java/pom.xml and onde-cli/pom.xml declare compile-scope dependencies on io.onde:onde-core (BUSL). The SDK has 38 import lines reaching into io.onde.core.{event, crypto, codec, compound, lifecycle, producer}. Defeats the licence-gradient design called out in spec v2.3 Module-to-Repository Mapping.",
-      "file": "/home/othman/projects/onde-sdk-java/pom.xml",
+      "file": "~/projects/onde-sdk-java/pom.xml",
       "line": null,
       "remediation": "Extract Category C primitives (EventHash, KeyFingerprint, OndeEventCodec, OndeEvent, plus referenced proto packages) from onde-core into onde-verify. Update onde-sdk-java, onde-cli, onde-server, onde-witness to depend on onde-verify for those types."
     },
@@ -124,7 +124,7 @@
       "id": "D2-MIN-1",
       "title": "onde-cli pulls server-side deps on its compile classpath",
       "details": "onde-cli compile classpath includes rocksdbjni, grpc-netty-shaded, and jetcd-core. Acceptable today (operator CLI legitimately needs these), but blocks a future native-image CLI for verifier-style subcommands.",
-      "file": "/home/othman/projects/onde-cli/pom.xml",
+      "file": "~/projects/onde-cli/pom.xml",
       "line": null,
       "remediation": "Defer until verifier-style subcommands need slim classpath. Plan a per-subcommand artifact split if native-image CLI is a goal."
     },
@@ -176,7 +176,7 @@
       "id": "D3-CRIT-1",
       "title": "Crypto primitives (T28 Security Model) live in BUSL onde-core, not Apache 2.0 onde-verify",
       "details": "SignatureVerifier, KeyFingerprint, EventSigner, KeyManager, NodeIdentity, EventHash, OndeEventCodec all live in onde-core (BUSL). Audit prompt explicitly enumerates these as types onde-verify must expose. Imported by onde-sdk-java (Apache 2.0), creating the licence violation noted in D2-CRIT-1.",
-      "file": "/home/othman/projects/onde/onde-core/src/main/java/io/onde/core/crypto/",
+      "file": "~/projects/onde/onde-core/src/main/java/io/onde/core/crypto/",
       "line": null,
       "remediation": "Same as D2-CRIT-1: relocate primitives to onde-verify."
     },
@@ -189,7 +189,7 @@
       "id": "D3-MIN-1",
       "title": "onde-server packages do not separate public from internal",
       "details": "onde-server has packages coordination, sharding, health, detection, migration, read, replication. None named 'internal'. As gRPC service definitions become public API, the rest of the surface should be opaque.",
-      "file": "/home/othman/projects/onde/onde-server/src/main/java/io/onde/server/",
+      "file": "~/projects/onde/onde-server/src/main/java/io/onde/server/",
       "line": null,
       "remediation": "Introduce the io.onde.server.internal.* convention while the surface is small."
     },
@@ -254,7 +254,7 @@
       "id": "D7-CRIT-1",
       "title": "onde-connect repo content does not match spec v2.3 definition",
       "details": "Spec v2.3 says 'Onde Connect. Cross-organization protocol. Enables verifiable event exchange between organizations that don't trust each other. Uses .owp as the wire format.' Repo content describes the OLD definition: connect-postgres-cdc (Debezium), connect-kafka-bridge, connect-s3-sink — adapters and sinks for existing systems, not cross-org protocol modules.",
-      "file": "/home/othman/projects/onde-connect/",
+      "file": "~/projects/onde-connect/",
       "line": null,
       "remediation": "Decision required: (A) spec-conforming — relocate current adapter content (e.g., to onde-adapters), bootstrap connect-protocol/, connect-server/, connect-cli/ placeholders for week 7. Or (B) spec-amending — keep current content, amend spec v2.3 to define onde-connect as integration adapter framework, find a different home for cross-org-protocol work."
     },
@@ -267,7 +267,7 @@
       "id": "D7-INFO-1",
       "title": "Proof split (onde-proof → onde-verify + onde-witness) is clean",
       "details": "INVENTORY.md exists. All onde-proof files accounted for. No file duplicated across onde-verify and onde-witness. onde-proof deprecated location removed. Witness depends on verify one-way (mvn dependency:tree confirms). Package renames complete: zero io.onde.proof.* imports anywhere.",
-      "file": "/home/othman/projects/INVENTORY.md",
+      "file": "~/projects/INVENTORY.md",
       "line": null,
       "remediation": null
     },
@@ -280,7 +280,7 @@
       "id": "D7-INFO-2",
       "title": "INVENTORY.md should be extended once D7-CRIT-1 resolves",
       "details": "Current INVENTORY.md captures the proof split only. Connect repositioning, when it happens, should be recorded similarly.",
-      "file": "/home/othman/projects/INVENTORY.md",
+      "file": "~/projects/INVENTORY.md",
       "line": null,
       "remediation": "Append a connect-repositioning section once D7-CRIT-1 path is chosen."
     },

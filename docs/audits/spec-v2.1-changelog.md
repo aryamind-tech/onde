@@ -1,8 +1,8 @@
 # Spec v2.1 — Changelog
 
-Generated alongside `/home/othman/projects/onde/docs/onde_technical_spec_v2.1.docx`
+Generated alongside `~/projects/onde/docs/onde_technical_spec_v2.1.docx`
 by the autonomous transformer at `/tmp/spec-v2.1-build.py`. Source spec was
-`/home/othman/projects/onde/docs/onde_technical_spec.docx` (unchanged).
+`~/projects/onde/docs/onde_technical_spec.docx` (unchanged).
 
 ## Statistics
 

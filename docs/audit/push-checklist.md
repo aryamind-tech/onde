@@ -70,7 +70,7 @@ repos consume during CI. Push in this dependency order:
 it before its first push:
 
 ```bash
-cd /home/othman/projects/onde-sdk-java-pro-spring-boot-starter
+cd ~/projects/onde-sdk-java-pro-spring-boot-starter
 
 # Confirm no remote configured yet
 git remote -v
@@ -95,7 +95,7 @@ git push -u origin main
 For each existing repo (positions 1-7, 9-11 in the order above):
 
 ```bash
-cd /home/othman/projects/<repo-name>
+cd ~/projects/<repo-name>
 
 # Confirm clean working tree
 git status
@@ -168,34 +168,34 @@ NOT interleave.
 
 ```bash
 # 1. onde-protocol (Maven publisher; no Onde deps)
-git -C /home/othman/projects/onde-protocol push origin main
+git -C ~/projects/onde-protocol push origin main
 # Confirms: workflow_dispatch maven-central-deploy.yml + Central Portal migration
 
 # 2. onde-sdk-java (depends on protocol via GitHub Packages)
-git -C /home/othman/projects/onde-sdk-java push origin main
+git -C ~/projects/onde-sdk-java push origin main
 # Confirms: same 2 commits as protocol
 
 # 3. onde-verify (depends on protocol via GitHub Packages)
-git -C /home/othman/projects/onde-verify push origin main
+git -C ~/projects/onde-verify push origin main
 # Confirms: same 2 commits as protocol
 
 # 4. onde-verify-wasm (independent — Rust + JS only)
-git -C /home/othman/projects/onde-verify-wasm push origin master
+git -C ~/projects/onde-verify-wasm push origin master
 # Confirms: Playwright no-network gate + spec footer v3.1.1 → v3.0
 
 # 5. onde-witness (depends on protocol/verify via GitHub Packages)
-git -C /home/othman/projects/onde-witness push origin main
+git -C ~/projects/onde-witness push origin main
 # Confirms: 6 commits — bundled key, keyless cosign, R2 upload, GHCR
 # same-org, bundled-PEM smoke test, customer docs polish, spotless
 
 # 6. onde-store (depends on protocol/verify/witness-core)
-git -C /home/othman/projects/onde-store push origin main
+git -C ~/projects/onde-store push origin main
 # Confirms: 5 commits — bundled key, keyless cosign, R2 upload, GHCR
 # same-org, bundled-PEM smoke test, spotless
 
 # 7. onde meta-repo (docs only; pushes last so docs cross-refs to all
 #    the above are valid once the references are visible on origin)
-git -C /home/othman/projects/onde push origin main
+git -C ~/projects/onde push origin main
 # Confirms: ~9 commits — MANUAL_ACTIONS §5/§6/§8/§9/§12/§17 rewrites,
 # telemetry receiver, pilot inquiry function, Stage B completion doc,
 # push-checklist update
@@ -214,7 +214,7 @@ git -C /home/othman/projects/onde push origin main
 **Outstanding (operator queues, NOT part of this push):**
 
 - `aryamind-tech/onde-license-issuer` private repo creation + initial
-  push (sibling staging tree at `/home/othman/projects/onde-license-issuer/`
+  push (sibling staging tree at `~/projects/onde-license-issuer/`
   is ready: `git init -b main`, `gh repo create --source=. --private --push`)
 
 ---
